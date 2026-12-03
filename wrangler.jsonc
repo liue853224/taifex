@@ -1,0 +1,12 @@
+// Cloudflare Workers 設定：與正式版 taifex 目前的儀表板設定一致（2026-12-03 查核）。
+// worker.js 由 `python3 build.py` 產生並一起提交；Workers Builds 只執行 `npx wrangler deploy`。
+// 祕密（DISCORD_WEBHOOK、ALERT_KEY）只在 Cloudflare 儀表板設定，不放進版本庫。
+{
+  "name": "taifex",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-28",
+  "workers_dev": true,
+  "kv_namespaces": [{ "binding": "ALERTS", "id": "613ad4b32fcb449c9f7add83fa19f321" }],
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": true }
+}
