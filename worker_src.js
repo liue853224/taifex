@@ -648,6 +648,11 @@ async function closeSummary(cfg, now) {
     lines.push(sg.mode === "long" ? `・目前：訊號持有中（${sg.rule === "cross" ? "負轉正" : "評分達標"}買進於 ${String(sg.since || "").slice(0, 10)}），收盤評分 ${sc == null ? "—" : r1(sc)}${sc != null && sc < SS.entry ? `，介於 ${SS.exit}～${SS.entry}（轉弱，尚未達賣出）` : ""}`
       : `・目前：無訊號（評分 ${sc == null ? "—" : r1(sc)}，買進門檻 ${SS.entry}）`);
   }
+  // 評分快速回升（只提醒，不是買進訊號；與 App「交易規劃」同一規則：收盤評分比 N 日前上升 ≥ 門檻、仍低於進場門檻）
+  if (SS.jumpAlert !== false && sc != null && sc < SS.entry) {
+    const jD = Math.max(1, Math.round(SS.jumpDays || 3)), jR = SS.jumpRise || 50, jf = tc - jD >= 0 ? scoreAt(tc - jD).score : null;
+    if (jf != null && sc - jf >= jR) lines.push(`・📈 提醒：評分快速回升（${jD} 日 ${r1(jf)} → ${r1(sc)}，+${r1(sc - jf)}），尚未達進場門檻 ${SS.entry}，不是買進訊號`);
+  }
   sg.pend = 0; sg.pendType = null; await kvPut("sig", sg);
   // 二、你的實際持倉（依 App 已保存的停損與出場規則）
   if (pos && pos.side === "long") {

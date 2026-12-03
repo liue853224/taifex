@@ -64,3 +64,15 @@ test("即時建議：收盤負轉正時（開啟才）提示可考慮買進；�
   const h3 = E.analyze({ bars: b, settings: s, ohlc: true, now, position: { ...pos, entryScore: null } });
   assert.ok(h3.advice.conditions.some(c => c.key === "crossInfo"));
 });
+
+test("評分快速回升提醒：與歷史收盤評分一致，只提醒不改建議", () => {
+  const bars = walk2(700, 5), s = E.clone(E.DEFAULTS); s.scoreStrategy.useLive = false;
+  const ctx = E.prepare(bars, s), pts = E.scoreHistory(ctx, 400).points;
+  const k = pts.findIndex((p, j) => j >= 3 && p.score != null && pts[j - 3].score != null && p.i === pts[j - 3].i + 3 && p.score - pts[j - 3].score >= 15 && p.score < 20);
+  assert.ok(k > 0, "測試資料裡要有快速回升日"); s.scoreStrategy.jumpRise = Math.floor(pts[k].score - pts[k - 3].score); const i = pts[k].i, b = bars.slice(0, i + 1), now = Date.parse(bars[i].d + "T20:00:00+08:00");
+  const R = E.analyze({ bars: b, settings: s, ohlc: true, now }), j = R.scoreStrategy.jump;
+  assert.equal(j.hit, true); assert.equal(j.days, 3); assert.ok(Math.abs(j.delta - (pts[k].score - pts[k - 3].score)) < 0.02);
+  s.scoreStrategy.jumpAlert = false;
+  const R2 = E.analyze({ bars: b, settings: s, ohlc: true, now });
+  assert.equal(R2.scoreStrategy.jump.hit, false); assert.equal(R2.advice.action, R.advice.action); assert.equal(R2.advice.label, R.advice.label);
+});

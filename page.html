@@ -467,7 +467,7 @@ const GROUPS=[
  ["RSI／KD／CCI／%R",[["indicators.rsi.n","RSI 週期","int"],["indicators.rsi.ob","RSI 超買","num"],["indicators.rsi.os","RSI 超賣","num"],["indicators.kd.n","KD RSV 週期","int"],["indicators.kd.k","K 平滑","int"],["indicators.kd.d","D 平滑","int"],["indicators.kd.hi","KD 高檔","num"],["indicators.kd.lo","KD 低檔","num"],["indicators.kd.dullDays","鈍化天數","int"],["indicators.cci.n","CCI 週期","int"],["indicators.wr.n","%R 週期","int"],["indicators.wr.ob","%R 超買","num"],["indicators.wr.os","%R 超賣","num"]]],
  ["SAR／OBV／背離",[["indicators.sar.af","SAR 加速因子","num"],["indicators.sar.max","SAR 最大加速因子","num"],["indicators.obv.ma","OBV 均線","int"],["indicators.div.lookback","背離 Pivot（保留，目前用結構 Pivot）","int"],["indicators.div.maxGap","兩個高低點最大間隔（日）","int"],["indicators.div.recent","背離有效天數","int"]]],
  ["AVWAP 錨定點",[["indicators.avwap.swingHigh","最近確認波段高點","bool"],["indicators.avwap.swingLow","最近確認波段低點","bool"],["indicators.avwap.hi60","60 日最高點","bool"],["indicators.avwap.lo60","60 日最低點","bool"],["indicators.avwap.breakout","最近放量突破日","bool"],["indicators.avwap.bigBar","大量長紅／長黑","bool"],["indicators.avwap.month","本月第一個交易日","bool"],["indicators.avwap.quarter","本季第一個交易日","bool"],["indicators.avwap.custom","自訂日期（YYYY-MM-DD）","text"]]],
- ["評分策略（只做多）",[["scoreStrategy.useLive","盤中改用即時評分判斷（未經回測驗證；關閉＝收盤策略，與回測一致）","bool"],["scoreStrategy.entry","進場門檻：評分 ≥","num"],["scoreStrategy.exit","出場門檻：評分 <","num"],["scoreStrategy.stopATR","固定停損：成交價 − N × 進場 ATR（0＝不設）","num"],["scoreStrategy.trailATR","移動停損：收盤 − N × ATR，只收緊（0＝不用）","num"],["scoreStrategy.cross","評分負轉正輔助進場：前一收盤評分 < 0、今天 > 0 就可考慮買進（證據有限，待驗證）","bool"],["scoreStrategy.crossTol","負轉正出場容忍：分數回到出場門檻前，跌破「進場評分 − 此值」出場","num"]]],
+ ["評分策略（只做多）",[["scoreStrategy.useLive","盤中改用即時評分判斷（未經回測驗證；關閉＝收盤策略，與回測一致）","bool"],["scoreStrategy.entry","進場門檻：評分 ≥","num"],["scoreStrategy.exit","出場門檻：評分 <","num"],["scoreStrategy.stopATR","固定停損：成交價 − N × 進場 ATR（0＝不設）","num"],["scoreStrategy.trailATR","移動停損：收盤 − N × ATR，只收緊（0＝不用）","num"],["scoreStrategy.cross","評分負轉正輔助進場：前一收盤評分 < 0、今天 > 0 就可考慮買進（證據有限，待驗證）","bool"],["scoreStrategy.crossTol","負轉正出場容忍：分數回到出場門檻前，跌破「進場評分 − 此值」出場","num"],["scoreStrategy.jumpAlert","評分快速回升提醒（只提醒，不是進場條件；回測證據有限，待驗證）","bool"],["scoreStrategy.jumpDays","快速回升：和幾個交易日前的收盤評分比較","num"],["scoreStrategy.jumpRise","快速回升：評分上升至少幾分","num"]]],
  ["支撐壓力整合",[["levels.mergeATR","合併距離（×ATR）","num"],["levels.lookback","回看根數（Pivot、缺口、測試次數）","int"],["levels.vpBars","成交量分布估算根數","int"]]],
  ["多維度市場資料（獨立評分，不加入總分）",[["market.chipDays","法人籌碼與 PCR 下載天數（日曆天，≤1095）","int"],["market.breadthDays","漲跌家數下載交易日數（≤60）","int"],["market.bfiDays","現貨法人買賣超下載交易日數（≤60）","int"],["market.events","自訂事件（YYYY-MM-DD 名稱，以 ; 分隔）","text"]]],
 ];
@@ -798,6 +798,7 @@ function renderV4(){
  $("ov_model").textContent=d.model;$("ov_sig").textContent=d.sig;$("ov_sig").className="sugt "+(SIGCLS[d.sig]||"fl");
  $("ov_px").textContent=fmt(R.price);
  const w=$("ov_why");w.innerHTML="";for(const x of d.why.slice(0,3)){const li=document.createElement("li");li.textContent=short(x);li.title=x;w.append(li);}
+ {const j=R.scoreStrategy&&R.scoreStrategy.jump;if(j&&j.hit){const li=el("li",{class:"warn",text:`提醒：評分快速回升（${j.days} 日 ${sgn(j.from)}${fmt(j.from,1)} → ${sgn(j.to)}${fmt(j.to,1)}，+${fmt(j.delta,1)}），尚未達進場門檻，不是買進訊號`});w.append(li);}}
  const t=$("ov_tab");t.innerHTML="";const tc=x=>x==null?"":x>=20?"up":x<=-20?"dn":"fl";
  // 1. 持倉狀態
  const cp=typeof curPos==="function"?curPos():null;
@@ -1430,6 +1431,7 @@ function renderStrategies(){
  if(g.basis==="live")kv(t,"最後收盤評分",`${sgn(g.closeScore)}${fmt(g.closeScore,1)}（${g.closeDate}）`);
  else if(g.liveScore!=null)kv(t,"盤中即時評分",`${sgn(g.liveScore)}${fmt(g.liveScore,1)}　僅供觀察`,"fl");
  kv(t,"位置",{entry:`≥ 進場門檻 ${g.entry}`,middle:`介於 ${g.exit}～${g.entry}`,exit:`< 出場門檻 ${g.exit}`,unknown:"—"}[g.zone]);
+ {const j=g.jump;if(j&&j.on)kv(t,"快速回升（提醒）",j.delta==null?"—":`${j.days} 日 ${sgn(j.from)}${fmt(j.from,1)} → ${sgn(j.to)}${fmt(j.to,1)}（${sgn(j.delta)}${fmt(j.delta,1)}，門檻 +${j.rise}）${j.hit?"：觸發，只是提醒、不是買進訊號":""}`,j.hit?"warn":"fl");}
  if(g.cross)kv(t,"負轉正（輔助）",g.crossNow?`觸發：${g.basis==="live"?"最後收盤":"前一收盤"} ${fmt(g.crossRef,1)} → ${fmt(g.decisionScore,1)}`:`未觸發（${g.basis==="live"?"最後收盤":"前一收盤"} ${g.crossRef==null?"—":fmt(g.crossRef,1)}）`,g.crossNow?"up":"fl");
  kv(t,"進場資格",g.eligibility.ok?"合格":g.eligibility.blocks.length?"不合格："+g.eligibility.blocks.join("、"):"評分未達標",g.eligibility.ok?"up":g.eligibility.blocks.length?"warn":"fl");
  kv(t,"驗證狀態",g.validation,g.basis==="live"?"warn":"");box.append(t);

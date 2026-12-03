@@ -117,3 +117,12 @@ test("11. 盤中報價沒有成交量時，AVWAP 與 OBV 仍有數值（沿用�
   const B2 = B.map(b => ({ ...b, v: null })), R2 = AT(B2, s);
   assert.ok(R2.tech.avwap.lines.every(x => x.value == null)); assert.match(R2.tech.avwap.note, /缺成交量/);
 });
+
+test("評分快速回升提醒：只提醒、預設開啟、設定驗證", () => {
+  const E = require("../engine.js");
+  const d = E.DEFAULTS.scoreStrategy;
+  assert.strictEqual(d.jumpAlert, true); assert.strictEqual(d.jumpDays, 3); assert.strictEqual(d.jumpRise, 50);
+  const s = E.clone(E.DEFAULTS); s.scoreStrategy.jumpDays = 0; s.scoreStrategy.jumpRise = 5;
+  const errs = E.validate(s).join("|"); assert.ok(errs.includes("快速回升比較天數") && errs.includes("快速回升分數"));
+  const m = E.migrate({ version: 3, scoreStrategy: { entry: 20, exit: 10 } }); assert.strictEqual(m.scoreStrategy.jumpAlert, true);
+});

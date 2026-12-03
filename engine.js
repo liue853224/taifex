@@ -49,7 +49,7 @@ const Engine = (() => {
     market: { chipDays: 365, breadthDays: 20, bfiDays: 20, events: "" },
     stratRev: 2,
     // 評分策略（v3.5 起唯一的交易策略；只做多）：收盤評分 ≥ entry 隔日開盤進場、收盤評分 < exit 隔日開盤出場；stopATR＝進場價 − N×ATR 停損（0＝不設）
-    scoreStrategy: { entry: 20, exit: 10, stopATR: 2, trailATR: 0, useLive: false, cross: false, crossTol: 20 },   // cross：評分負轉正輔助進場（v3.8，預設關閉，待驗證）   // useLive：有即時報價時用盤中即時評分判斷進出場   // 策略預設值版本（2＝v3.4 放寬版）
+    scoreStrategy: { entry: 20, exit: 10, stopATR: 2, trailATR: 0, useLive: false, cross: false, crossTol: 20, jumpAlert: true, jumpDays: 3, jumpRise: 50 },   // jump*：評分快速回升「提醒」（只提醒、不是進場條件，待驗證）   // cross：評分負轉正輔助進場（v3.8，預設關閉，待驗證）   // useLive：有即時報價時用盤中即時評分判斷進出場   // 策略預設值版本（2＝v3.4 放寬版）
     // 支撐壓力整合引擎（只影響區間顯示與整合風報比，不影響多空評分）
     levels: { mergeATR: 0.25, lookback: 120, vpBars: 60 },
   };
@@ -116,7 +116,7 @@ const Engine = (() => {
     let wsum = 0;
     for (const [k, mx] of [["A", 5], ["B", 5], ["C", 4]]) { const L = s.strategies && s.strategies[k]; if (!L) continue;
       if (L.obsMin != null) int(L.obsMin, 0, mx, `策略 ${k} 觀察條件最少符合項數`); if (k !== "A" && L.confMin != null) int(L.confMin, 0, 2, `策略 ${k} 確認條件最少符合項數`); }
-    if (s.scoreStrategy) { const q = s.scoreStrategy; if (q.useLive != null && typeof q.useLive !== "boolean") e.push("評分策略「用即時評分」需為是或否"); rng(q.entry, -100, 100, "評分策略進場門檻"); rng(q.exit, -100, 100, "評分策略出場門檻"); rng(q.stopATR, 0, 10, "評分策略 ATR 停損倍數"); if (q.trailATR != null) rng(q.trailATR, 0, 10, "評分策略 ATR 移動停損倍數"); if (q.cross != null && typeof q.cross !== "boolean") e.push("負轉正進場需為是或否"); if (q.crossTol != null) rng(q.crossTol, 0, 100, "負轉正出場容忍分數");
+    if (s.scoreStrategy) { const q = s.scoreStrategy; if (q.useLive != null && typeof q.useLive !== "boolean") e.push("評分策略「用即時評分」需為是或否"); rng(q.entry, -100, 100, "評分策略進場門檻"); rng(q.exit, -100, 100, "評分策略出場門檻"); rng(q.stopATR, 0, 10, "評分策略 ATR 停損倍數"); if (q.trailATR != null) rng(q.trailATR, 0, 10, "評分策略 ATR 移動停損倍數"); if (q.cross != null && typeof q.cross !== "boolean") e.push("負轉正進場需為是或否"); if (q.crossTol != null) rng(q.crossTol, 0, 100, "負轉正出場容忍分數"); if (q.jumpAlert != null && typeof q.jumpAlert !== "boolean") e.push("評分快速回升提醒需為是或否"); if (q.jumpDays != null) int(q.jumpDays, 1, 10, "快速回升比較天數"); if (q.jumpRise != null) rng(q.jumpRise, 10, 200, "快速回升分數");
       if (isNum(q.entry) && isNum(q.exit) && q.exit >= q.entry) e.push("評分策略的出場門檻必須低於進場門檻"); }
     if (s.levels) { rng(s.levels.mergeATR, 0.05, 1, "支撐壓力合併距離（×ATR）"); int(s.levels.lookback, 40, 250, "支撐壓力回看根數"); int(s.levels.vpBars, 20, 250, "成交量分布估算根數"); }
     if (s.market) { int(s.market.chipDays, 30, 1095, "法人籌碼下載天數"); int(s.market.breadthDays, 10, 60, "漲跌家數下載交易日數"); int(s.market.bfiDays, 5, 60, "現貨法人買賣超下載交易日數");
@@ -1017,8 +1017,13 @@ const Engine = (() => {
     const prevCloseSc = tc > 0 ? scoreAtClose(tc - 1) : null, crossRef = useLive ? scClose : prevCloseSc;
     const crossNow = !!SS.cross && !!BTm && BTm.crossTrigger(crossRef, dScore, SS.entry);
     const eligX = crossNow ? BTm.entryEligibility({ score: dScore, entry: -Infinity, coverage: dCov, minCoverage: s.minCoverage, stale, dataState, complete: opts.historyComplete, basis: useLive ? "live" : "close", sourceVerified: !yUnv, rawScore: dRaw, keyMissing: dKey }) : null;
+    // 評分快速回升（提醒）：收盤評分比 N 個交易日前的收盤評分上升 ≥ 門檻，且還沒到進場門檻。只提醒，不改變交易建議或訊號
+    const jD = Math.max(1, Math.round(SS.jumpDays || 3)), jR = SS.jumpRise || 50, jFrom = tc - jD >= 0 ? scoreAtClose(tc - jD) : null;
+    const jDelta = isNum(scClose) && isNum(jFrom) ? r2(scClose - jFrom) : null;
+    const jump = { on: SS.jumpAlert !== false, days: jD, rise: jR, fromDate: tc - jD >= 0 ? bars[tc - jD].d : null, from: isNum(jFrom) ? r2(jFrom) : null, to: isNum(scClose) ? r2(scClose) : null, delta: jDelta,
+      hit: SS.jumpAlert !== false && jDelta != null && jDelta >= jR && scClose < SS.entry };
     const sZone = dScore == null ? "unknown" : dScore >= SS.entry ? "entry" : dScore < SS.exit ? "exit" : "middle";
-    const sig = { entry: SS.entry, exit: SS.exit, stopATR: SS.stopATR, trailATR: SS.trailATR || 0, useLive: SS.useLive !== false, cross: !!SS.cross, crossTol: SS.crossTol, crossRef, crossNow, basis: useLive ? "live" : "close", closeDate: bars[tc].d, closeScore: scClose, closeCoverage: covClose,
+    const sig = { entry: SS.entry, exit: SS.exit, stopATR: SS.stopATR, trailATR: SS.trailATR || 0, useLive: SS.useLive !== false, cross: !!SS.cross, crossTol: SS.crossTol, crossRef, crossNow, jump, basis: useLive ? "live" : "close", closeDate: bars[tc].d, closeScore: scClose, closeCoverage: covClose,
       liveScore: live ? liveT.score : null, decisionScore: dScore, trendModel: tModel, zone: sZone, eligibility: elig, hypothetical: hyp, atr: r2(ctx.atr[tc]), nextOpen,
       validation: useLive ? "盤中即時評分沒有歷史盤中資料可回測，回測結果不能當成它的驗證" : "與回測相同：收盤評分訊號、" + nextOpen + "成交" };
     const posIn = opts.position && opts.position.side === "long" && isNum(opts.position.avg) ? opts.position : null;
