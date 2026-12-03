@@ -70,6 +70,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid #
 .rcomb{margin:12px 0 4px;padding:10px 12px;border-radius:10px;background:var(--bg);font-weight:600;font-size:15px}.rcomb:empty{display:none}
 .wb summary{cursor:pointer;font-weight:600}.wb ul{margin:8px 0 0;padding-left:18px}.wb li{margin:0 0 4px}
 .err{background:light-dark(#fff4e5,#3a2a12);color:light-dark(#7a4a00,#f5c77e);border-radius:10px;padding:10px 12px;font-size:14px;margin-bottom:10px}
+.btnd{border-color:light-dark(#b45f00,#f0a040);color:light-dark(#b45f00,#f0a040)}.btn.btnd{background:light-dark(#b45f00,#c27100);color:#fff;border-color:transparent}.pundo{margin:8px 0;padding:8px 10px;border-radius:10px;background:var(--bg);display:flex;gap:8px;align-items:center;flex-wrap:wrap}.pundo span{flex:1;min-width:160px}
 .bad{background:light-dark(#fde8e8,#3a1515);color:light-dark(#8a1c1c,#f3a3a3)}
 .hide{display:none}
 .saved{color:var(--dn);font-size:14px}
@@ -187,7 +188,7 @@ details summary{cursor:pointer;color:var(--mut);font-size:14px;padding:6px 0}
 
 <div class="card" id="poscard">
   <h2>我的部位</h2>
-  <p class="note">只有你在這裡按「確認」的成交才是實際持倉；買賣建議不會自動改動這裡的資料。資料保存在<b>目前這個瀏覽器</b>，不會自動同步到其他裝置，換裝置請用「匯出備份／匯入還原」。目前一次只保存一筆持倉。</p>
+  <p class="note">只有你在這裡按「確認」的成交才是實際持倉；買賣建議不會自動改動這裡的資料。資料保存在這個瀏覽器；在參數設定的「多裝置同步」按過「儲存並同步」後，會同步到其他裝置。按錯時可以用「復原上一步」，或在下方紀錄裡復原、刪除。目前一次只保存一筆持倉。</p>
   <div id="pstatus" class="note"></div>
   <div id="psum"></div>
   <div class="btns" id="pbtns"></div>
@@ -667,9 +668,12 @@ async function syPull(){
 function syRestore(){try{const b=JSON.parse(localStorage.getItem("taifex_sync_backup")||"null");if(!b){syMsg("沒有備份可以還原",true);return;}
  const d=b.data||{};if(d.settings)localStorage.setItem("taifex_settings",JSON.stringify(d.settings));if(d.positions)localStorage.setItem(PS_KEY,JSON.stringify(d.positions));if(d.alertOpts)localStorage.setItem(AL_OPT,JSON.stringify(d.alertOpts));
  const m=syMeta();m.dirty=true;sySetMeta(m);location.reload();}catch(e){syMsg("還原失敗："+e.message,true);}}
-function psSave(st,msg){
+const PS_PREV="taifex_pos_prev";   // 上一步的完整快照（只保留一步），供「復原上一步」
+function psSave(st,msg,undoLabel){
  if(PSTORE&&PSTORE.corrupt&&!st.fromImport){psStatus("原本的持倉資料已損毀：請先用「匯入還原」，或確認要清除後再操作。",true);return false;}
- try{const txt=JSON.stringify(st);localStorage.setItem(PS_KEY,txt);if(localStorage.getItem(PS_KEY)!==txt)throw new Error("寫入後讀回的內容不一致");
+ try{const prevTxt=undoLabel&&PSTORE?JSON.stringify({label:undoLabel,at:new Date().toISOString(),store:PSTORE}):null;
+  const txt=JSON.stringify(st);localStorage.setItem(PS_KEY,txt);if(localStorage.getItem(PS_KEY)!==txt)throw new Error("寫入後讀回的內容不一致");
+  if(prevTxt)try{localStorage.setItem(PS_PREV,prevTxt);}catch(e){}else if(undoLabel===false)try{localStorage.removeItem(PS_PREV);}catch(e){}
   delete st.fromImport;PSTORE=st;psStatus(`${msg||"已儲存"}：保存在這個瀏覽器（${new Date().toLocaleString("zh-TW")}）`,false);try{psRender();}catch(e){}alSync(true);syLocalChanged();return true;}
  catch(e){psStatus("儲存失敗，這次的變更沒有保存："+e.message,true);return false;}
 }
@@ -692,17 +696,25 @@ function psRender(){
   if(p.needsReview)kv(t,"需要確認",p.needsReview,"warn");if(p.stopReview)kv(t,"停損",p.stopReview,"warn");
   if(R&&R.plan&&R.plan.stopAdjust)kv(t,"停損調整建議",`${fmt(R.plan.stopAdjust.price)}（${R.plan.stopAdjust.why}）`,"warn");
   sum.append(t);}
- const B=(txt,mode)=>{const b=el("button",{class:"btn2",text:txt});b.onclick=()=>psForm(mode);bt.append(b);};
- if(!p)B("新增持倉（已成交）","new");else{B("修改","edit");B("加碼","add");B("減碼","reduce");B("平倉","close");if(R&&R.position&&R.position.stop&&R.position.stop.suggestedTrail!=null)B("採用建議停損","trail");}
- B("匯出備份","export");B("匯入還原","import");
+ const B=(txt,mode,cl)=>{const b=el("button",{class:"btn2"+(cl?" "+cl:""),text:txt});b.onclick=()=>psForm(mode);bt.append(b);return b;};
+ if(!p)B("新增持倉（已成交）","new");else{B("修改","edit");B("加碼","add");B("減碼","reduce");if(R&&R.position&&R.position.stop&&R.position.stop.suggestedTrail!=null)B("採用建議停損","trail");
+  const sp=el("span",{style:"flex:1"});bt.append(sp);B("平倉","close","btnd");}
+ {const more=el("details",{style:"width:100%"},el("summary",{text:"備份與還原"}));const mb=el("div",{class:"btns"});for(const [t2,m2] of [["匯出備份","export"],["匯入還原","import"]]){const b=el("button",{class:"btn2",text:t2});b.onclick=()=>psForm(m2);mb.append(b);}more.append(mb);bt.append(more);}
+ // 復原上一步：每次確認的操作前都會留一份快照（只保留最近一步）
+ {let pv=null;try{pv=JSON.parse(localStorage.getItem(PS_PREV)||"null");}catch(e){}const old=document.getElementById("pundo");if(old)old.remove();
+  if(pv&&pv.store){const u=el("div",{class:"pundo",id:"pundo"},el("span",{text:`上一步：${pv.label}（${new Date(pv.at).toLocaleString("zh-TW")}）`}));const b=el("button",{class:"btn2",text:"復原上一步"});b.onclick=()=>psForm("undoPrev");u.append(b);bt.before(u);}}
  const hl=$("phl");hl.innerHTML="";const H0=(PSTORE&&PSTORE.history)||[];
  if(!H0.length)hl.append(el("p",{class:"note",text:"還沒有紀錄。"}));
  else{const t=el("table",{class:"num"}),h=t.insertRow();for(const x of ["時間","類型","商品","口數","均價","成交價","損益（點）","損益（元，未扣費稅）"])h.append(el("th",{text:x}));
-  for(const r of H0.slice().reverse()){const row=t.insertRow();for(const [v,c] of [[new Date(r.time).toLocaleString("zh-TW")],[r.type],[r.product+" "+(r.contract||"")],[r.lots],[fmt(r.entryAvg)],[fmt(r.exitPrice)],[sgn(r.pnlPts)+fmt(r.pnlPts),cls(r.pnlPts)],[sgn(r.pnlNT)+fmt(r.pnlNT),cls(r.pnlNT)]]){const td=row.insertCell();td.textContent=v;if(c)td.className=c;}}
+  h.append(el("th",{text:"操作"}));
+  for(const r of H0.slice().reverse()){const row=t.insertRow();for(const [v,c] of [[new Date(r.time).toLocaleString("zh-TW")],[r.type],[r.product+" "+(r.contract||"")],[r.lots],[fmt(r.entryAvg)],[fmt(r.exitPrice)],[sgn(r.pnlPts)+fmt(r.pnlPts),cls(r.pnlPts)],[sgn(r.pnlNT)+fmt(r.pnlNT),cls(r.pnlNT)]]){const td=row.insertCell();td.textContent=v;if(c)td.className=c;}
+   const td=row.insertCell();td.style.whiteSpace="nowrap";const k=H0.indexOf(r),canUndo=!H0.slice(k+1).some(x=>x.posId===r.posId);
+   if(canUndo){const b=el("button",{class:"btn2",text:"復原",style:"min-height:32px;padding:0 10px;font-size:13px"});b.onclick=()=>psForm("undoRec",r.id);td.append(b);}
+   const d=el("button",{class:"btn2 btnd",text:"刪除",style:"min-height:32px;padding:0 10px;font-size:13px;margin-left:4px"});d.onclick=()=>psForm("delRec",r.id);td.append(d);}
   hl.append(el("div",{class:"scroll"},t));}
 }
-function psForm(mode){
- const f=$("pform"),p=curPos();f.innerHTML="";PMODE=mode;if(PMODE===null)return;
+function psForm(mode,arg){
+ const f=$("pform"),p=curPos();f.innerHTML="";PMODE=mode;if(PMODE===null)return;f.scrollIntoView({behavior:"smooth",block:"nearest"});
  const row=(...k)=>{const r=el("div",{class:"row"});k.forEach(x=>r.append(x));f.append(r);};
  const msg=el("p",{class:"note"}),ok=el("button",{class:"btn",text:"確認"}),cancel=el("button",{class:"btn2",text:"取消"});cancel.onclick=()=>{f.innerHTML="";};
  const atrNow=R&&R.indicators&&R.indicators.atr,lastC=H&&H.bars&&H.bars.length?H.bars[H.bars.length-1].contract:"";
@@ -729,18 +741,22 @@ function psForm(mode){
     const since=sv&&(sv!==oldSv||newCur===old.current)?toISO(sv):null;
     r=Positions.edit(PSTORE,p.id,{...data,openedAtKnown:true,stop:{...stop,current:newCur,...(since?{currentSince:since}:{})}});}
    if(r.error){msg.textContent="沒有保存："+r.error.join("；");msg.className="note err bad";return;}
-   if(psSave(r.store,mode==="new"?"已建立持倉":"已修改持倉")){f.innerHTML="";rerun();}};
+   if(psSave(r.store,mode==="new"?"已建立持倉":"已修改持倉",mode==="new"?"建立持倉":"修改持倉")){f.innerHTML="";rerun();}};
  }else if(mode==="add"||mode==="reduce"||mode==="close"){
   row(psField(mode==="add"?"加碼口數":"減少口數","f_q","number",mode==="close"?p.lots:1,{inputmode:"numeric",min:"1",...(mode==="close"?{readonly:"readonly"}:{})}),psField("成交價","f_px","number",R?R.price:"",{inputmode:"decimal",step:"any"}),psField("成交時間（台北）","f_t","datetime-local",nowLocal()));
   if(mode==="add")f.append(el("p",{class:"note warn",text:"加碼後均價依口數加權重算；停損不會自動調整（規則尚未確定），保存後會提醒你確認。"}));
-  ok.textContent=mode==="add"?"確認：我已實際加碼成交":mode==="close"?"確認：我已實際平倉":"確認：我已實際減碼成交";
+  ok.textContent=mode==="add"?"確認：我已實際加碼成交":mode==="close"?"確認：我已實際平倉":"確認：我已實際減碼成交";if(mode==="close")ok.className="btn btnd";
+  // 減碼／平倉：即時顯示這次會實現的損益，避免按錯
+  if(mode!=="add"){const pv=el("p",{class:"note"});f.append(pv);const upd=()=>{const q=Math.round(nz($("f_q").value)||0),px=nz($("f_px").value);if(!q||px==null){pv.textContent="";return;}const pts=(px-p.avg)*(p.side==="long"?1:-1),nt=Math.round(pts*Positions.PRODUCTS[p.product]*q);
+   pv.innerHTML="";pv.append(`${mode==="close"?"平倉":"減碼"} ${q} 口 @ ${fmt(px)}：實現 `,el("b",{class:cls(pts),text:`${sgn(pts)}${fmt(pts)} 點（${sgn(nt)}${fmt(nt)} 元，未扣費稅）`}),mode==="close"?"；平倉後這筆持倉會移到紀錄，按錯可以在紀錄裡「復原」。":"");
+   ok.textContent=mode==="close"?`確認：我已實際平倉 ${q} 口 @ ${fmt(px)}`:`確認：我已實際減碼 ${q} 口 @ ${fmt(px)}`;};["f_q","f_px"].forEach(id=>$(id).addEventListener("input",upd));setTimeout(upd);}
   ok.onclick=()=>{const q=Math.round(nz($("f_q").value)||0),px=nz($("f_px").value),t=toISO($("f_t").value);
    const r=mode==="add"?Positions.add(PSTORE,p.id,q,px,t):Positions.reduce(PSTORE,p.id,q,px,t);
    if(r.error){msg.textContent="沒有保存："+r.error.join("；");msg.className="note err bad";return;}
-   if(psSave(r.store,mode==="add"?"已加碼":r.closed?"已平倉，紀錄已保存":"已減碼，紀錄已保存")){f.innerHTML="";rerun();}};
+   if(psSave(r.store,mode==="add"?"已加碼":r.closed?"已平倉，紀錄已保存":"已減碼，紀錄已保存",mode==="add"?`加碼 ${q} 口 @ ${fmt(px)}`:`${r.closed?"平倉":"減碼"} ${q} 口 @ ${fmt(px)}`)){f.innerHTML="";rerun();}};
  }else if(mode==="trail"){
   const sg=R.position.stop.suggestedTrail;f.append(el("p",{text:`把目前停損從 ${fmt(p.stop.current)} 改成 ${fmt(sg)}？新停損從現在起生效，不會回頭檢查之前的價格。`}));ok.textContent="確認採用";
-  ok.onclick=()=>{const r=Positions.edit(PSTORE,p.id,{stop:{current:sg}});if(r.error){msg.textContent=r.error.join("；");return;}if(psSave(r.store,"已更新停損")){f.innerHTML="";rerun();}};
+  ok.onclick=()=>{const r=Positions.edit(PSTORE,p.id,{stop:{current:sg}});if(r.error){msg.textContent=r.error.join("；");return;}if(psSave(r.store,"已更新停損",`停損改為 ${fmt(sg)}`)){f.innerHTML="";rerun();}};
  }else if(mode==="export"){
   const txt=Positions.exportJSON(PSTORE),ta=el("textarea",{readonly:"readonly",style:"height:120px"});ta.value=txt;f.append(el("p",{class:"note",text:"複製下面的文字保存到其他地方，或按下載。換裝置時在新裝置按「匯入還原」貼上。"}),ta);
   ok.textContent="下載備份檔";ok.onclick=()=>download("taifex-positions.json",txt,"application/json");
@@ -748,7 +764,19 @@ function psForm(mode){
   const ta=el("textarea",{placeholder:"把備份的 JSON 貼在這裡",style:"height:120px"});f.append(el("p",{class:"note warn",text:"匯入會取代這個瀏覽器目前保存的持倉與紀錄。"}),ta);
   ok.textContent="確認：用備份取代目前資料";
   ok.onclick=()=>{const r=Positions.importJSON(ta.value);if(r.error){msg.textContent="無法匯入："+r.error.join("；");msg.className="note err bad";return;}
-   r.store.fromImport=true;if(psSave(r.store,"已匯入備份")){f.innerHTML="";rerun();}};
+   r.store.fromImport=true;if(psSave(r.store,"已匯入備份","匯入備份")){f.innerHTML="";rerun();}};
+ }else if(mode==="undoPrev"){
+  let pv=null;try{pv=JSON.parse(localStorage.getItem(PS_PREV)||"null");}catch(e){}if(!pv){f.innerHTML="";return;}
+  f.append(el("p",{text:`把持倉與紀錄回到「${pv.label}」之前的狀態（${new Date(pv.at).toLocaleString("zh-TW")}）？只能復原這一步。`}));ok.textContent="確認復原";
+  ok.onclick=()=>{if(psSave(pv.store,"已復原上一步",false)){f.innerHTML="";rerun();}};
+ }else if(mode==="undoRec"||mode==="delRec"){
+  const rec=(PSTORE.history||[]).find(x=>x.id===arg);if(!rec){f.innerHTML="";return;}
+  const desc=`${new Date(rec.time).toLocaleString("zh-TW")} ${rec.type} ${rec.lots} 口 @ ${fmt(rec.exitPrice)}（${sgn(rec.pnlPts)}${fmt(rec.pnlPts)} 點）`;
+  if(mode==="undoRec"){f.append(el("p",{text:rec.type==="平倉"?`復原這筆平倉：重新建立持倉（${rec.side==="long"?"多單":"空單"} ${rec.lots} 口，均價 ${fmt(rec.entryAvg)}），並刪除這筆紀錄？`:`復原這筆減碼：把 ${rec.lots} 口加回持倉，並刪除這筆紀錄？`}),el("p",{class:"note",text:desc+(rec.before?"":"。這是舊版紀錄，沒有保存進場依據，復原後請按「修改」確認進場依據與停損。")}));ok.textContent="確認復原";}
+  else{f.append(el("p",{text:"只刪除這筆紀錄，不會改動目前的持倉。確定刪除？"}),el("p",{class:"note",text:desc}));ok.textContent="確認刪除";ok.className="btn btnd";}
+  ok.onclick=()=>{const r=mode==="undoRec"?Positions.undoRecord(PSTORE,arg):Positions.deleteRecord(PSTORE,arg);
+   if(r.error){msg.textContent="沒有變更："+r.error.join("；");msg.className="note err bad";return;}
+   if(psSave(r.store,mode==="undoRec"?"已復原，紀錄已刪除":"已刪除紀錄",mode==="undoRec"?`復原${rec.type}紀錄`:`刪除${rec.type}紀錄`)){f.innerHTML="";rerun();}};
  }
  const bb=el("div",{class:"btns"});bb.append(ok,cancel);f.append(bb,msg);
 }

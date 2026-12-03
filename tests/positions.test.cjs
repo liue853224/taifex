@@ -30,3 +30,29 @@ test("持倉：修改、匯出匯入、舊版遷移不推測缺少的欄位", ()
   assert.equal(P.migrate(e.store).migrated, false);
   assert.equal(P.toEngine(e.store.positions[0]).stopCurrent, 38500);
 });
+
+test("復原減碼／平倉紀錄、刪除紀錄", () => {
+  const P = require("../positions.js");
+  const base = { product: "TMF", contract: "202612", side: "long", lots: 2, avg: 40700, openedAt: "2026-11-30T15:05:00+08:00", stop: { method: "manual", initial: 35726 }, entryRule: "cross", entryScore: -22.2 };
+  let st = P.open(P.empty(), base).store; const orig = JSON.parse(JSON.stringify(st.positions[0]));
+  // 減碼 1 口 → 復原：持倉完全回到原狀、紀錄刪除
+  let r = P.reduce(st, orig.id, 1, 41000, "2026-12-03T10:00:00+08:00"); assert.equal(r.store.positions[0].lots, 1);
+  let u = P.undoRecord(r.store, r.record.id); assert.ok(!u.error, u.error);
+  assert.equal(u.store.history.length, 0); assert.deepEqual({ ...u.store.positions[0], updatedAt: 0 }, { ...orig, updatedAt: 0 });
+  // 平倉 → 復原：重新建立同一筆持倉（含進場依據）
+  r = P.reduce(st, orig.id, 2, 42000); assert.equal(r.closed, true); assert.equal(r.store.positions.length, 0);
+  u = P.undoRecord(r.store, r.record.id); assert.ok(!u.error, u.error);
+  const q = u.store.positions[0]; assert.equal(q.lots, 2); assert.equal(q.entryRule, "cross"); assert.equal(q.entryScore, -22.2); assert.equal(q.stop.current, 35726); assert.equal(q.fills.length, 1);
+  // 有其他持倉時不能復原平倉
+  const other = P.open(r.store, { ...base, lots: 1 }).store; assert.ok(P.undoRecord(other, r.record.id).error);
+  // 只能從最新一筆開始復原
+  const a = P.reduce(st, orig.id, 1, 41000).store, b = P.reduce(a, orig.id, 1, 41500);
+  assert.ok(P.undoRecord(b.store, b.store.history[0].id).error); assert.ok(!P.undoRecord(b.store, b.store.history[1].id).error);
+  // 舊版紀錄（沒有快照）：用成交明細與停損重建，標示需要確認
+  const legacy = JSON.parse(JSON.stringify(r.store)); delete legacy.history[0].before;
+  const L = P.undoRecord(legacy, legacy.history[0].id); assert.ok(!L.error, L.error);
+  assert.equal(L.store.positions[0].lots, 2); assert.equal(L.store.positions[0].avg, 40700); assert.equal(L.store.positions[0].entryRule, null); assert.ok(L.store.positions[0].needsReview);
+  assert.equal(L.store.positions[0].fills.filter(f => f.type === "reduce").length, 0);
+  // 刪除紀錄：只刪紀錄，不動持倉
+  const d = P.deleteRecord(b.store, b.store.history[0].id); assert.equal(d.store.history.length, 1); assert.deepEqual(d.store.positions, b.store.positions);
+});

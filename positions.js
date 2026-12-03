@@ -87,12 +87,44 @@ const Positions = (() => {
     const st = clone(store), k = st.positions.findIndex(x => x.id === id); if (k < 0) return { error: ["找不到這筆持倉"] };
     const p = st.positions[k]; if (!Number.isInteger(lots) || lots < 1 || lots > p.lots) return { error: [`減碼口數必須是 1～${p.lots} 的整數`] };
     if (!isNum(price) || price <= 0) return { error: ["成交價必須是正數"] };
-    const now = meta.now || new Date().toISOString(), side = p.side === "long" ? 1 : -1, pts = r2((price - p.avg) * side);
+    const now = meta.now || new Date().toISOString(), side = p.side === "long" ? 1 : -1, pts = r2((price - p.avg) * side), before = clone(p);
     const rec = { id: uid(), posId: p.id, type: lots === p.lots ? "平倉" : "減碼", product: p.product, contract: p.contract, side: p.side, lots, entryAvg: p.avg, exitPrice: price,
-      openedAt: p.openedAt, time: time || now, pnlPts: pts, pnlNT: Math.round(pts * PRODUCTS[p.product] * lots), note: meta.note || "", costNote: "未扣手續費與交易稅" };
+      openedAt: p.openedAt, time: time || now, pnlPts: pts, pnlNT: Math.round(pts * PRODUCTS[p.product] * lots), note: meta.note || "", costNote: "未扣手續費與交易稅", before };   // before：操作前的持倉快照，供「復原」用
     p.fills.push({ type: "reduce", time: time || now, lots, price }); p.lots -= lots; p.updatedAt = now;
     if (p.lots === 0) { st.positions.splice(k, 1); rec.fills = p.fills; rec.stop = p.stop; }
     st.history.push(rec); return { store: touch(st, now), record: rec, closed: p.lots === 0 };
+  }
+  /** 復原一筆減碼／平倉紀錄（使用者按了才執行）：持倉回到操作前的狀態，並刪除這筆紀錄。
+   *  只能復原該持倉「最後一筆」紀錄；平倉復原時不能已有其他持倉。舊紀錄沒有快照時，用紀錄裡的成交明細與停損重建，缺的欄位標示需要確認，不推測。 */
+  function undoRecord(store, recId, meta = {}) {
+    const st = clone(store), k = st.history.findIndex(r => r.id === recId); if (k < 0) return { error: ["找不到這筆紀錄"] };
+    const rec = st.history[k], now = meta.now || new Date().toISOString();
+    if (st.history.slice(k + 1).some(r => r.posId === rec.posId)) return { error: ["這筆持倉之後還有其他紀錄，請從最新的一筆開始復原"] };
+    const pi = st.positions.findIndex(x => x.id === rec.posId);
+    let pos;
+    if (pi >= 0) {   // 減碼：持倉還在 → 口數加回、移除那筆成交
+      if (rec.before) pos = clone(rec.before);
+      else { pos = clone(st.positions[pi]); pos.lots += rec.lots; const f = pos.fills.map(x => x.type === "reduce" && x.lots === rec.lots && x.price === rec.exitPrice).lastIndexOf(true); if (f >= 0) pos.fills.splice(f, 1); }
+      pos.updatedAt = now; st.positions[pi] = pos;
+    } else {        // 平倉：重新建立持倉
+      if (st.positions.length) return { error: ["目前已有一筆持倉，無法同時復原另一筆；請先處理現有持倉"] };
+      if (rec.before) pos = clone(rec.before);
+      else {
+        const fills = Array.isArray(rec.fills) ? clone(rec.fills) : [{ type: "open", time: rec.openedAt, lots: rec.lots, price: rec.entryAvg }];
+        const f = fills.map(x => x.type === "reduce").lastIndexOf(true); if (f >= 0) fills.splice(f, 1);
+        pos = { id: rec.posId || uid(), product: rec.product, contract: rec.contract || null, side: rec.side, lots: rec.lots, avg: rec.entryAvg, openedAt: rec.openedAt, openedAtKnown: true,
+          stop: rec.stop ? clone(rec.stop) : { method: "none", initial: null, current: null, atr: null, atrMult: null, atrSource: null, currentSince: null },
+          entryRule: null, entryScore: null, fills, needsReview: "由平倉紀錄復原：舊紀錄沒有保存進場依據，請按「修改」確認進場依據與停損" };
+      }
+      pos.updatedAt = now; st.positions.push(pos);
+    }
+    const err = validate(pos); if (err.length) return { error: err };
+    st.history.splice(k, 1); return { store: touch(st, now), position: pos };
+  }
+  /** 刪除一筆紀錄（只刪紀錄，不改持倉；例如重複或輸入錯誤的紀錄） */
+  function deleteRecord(store, recId, meta = {}) {
+    const st = clone(store), k = st.history.findIndex(r => r.id === recId); if (k < 0) return { error: ["找不到這筆紀錄"] };
+    const rec = st.history.splice(k, 1)[0]; return { store: touch(st, meta.now), record: rec };
   }
   function exportJSON(store) { return JSON.stringify({ app: "taifex", kind: "positions-backup", exportedAt: new Date().toISOString(), ...store }, null, 1); }
   function importJSON(text) {
@@ -109,6 +141,6 @@ const Positions = (() => {
     return { side: p.side, avg: p.avg, lots: p.lots, date: p.openedAtKnown === false ? null : String(p.openedAt).slice(0, 10), atr: p.stop && p.stop.atr, contract: p.contract,
       stopInitial: p.stop && p.stop.initial, stopCurrent: p.stop && p.stop.current, stopSince: p.stop && p.stop.currentSince || null, product: p.product, entryRule: p.entryRule || null, entryScore: isNum(p.entryScore) ? p.entryScore : null };
   }
-  return { SCHEMA, PRODUCTS, empty, validate, validateStore, migrate, open, edit, add, reduce, exportJSON, importJSON, toEngine };
+  return { SCHEMA, PRODUCTS, empty, validate, validateStore, migrate, open, edit, add, reduce, undoRecord, deleteRecord, exportJSON, importJSON, toEngine };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = Positions;
