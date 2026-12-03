@@ -920,7 +920,7 @@ function candleChart(svg,rows,o){
  if(hi===lo){hi+=1;lo-=1;}
  const SC=o.score,SH=SC?Math.round((Hh-20-18)*0.27):0,SG=SC?10:0;   // 評分面板（選填）：放在成交量下方，與 K 棒共用日期軸
  const L=8,RP=W<520?44:62,T0=20,B0=18,VH=Math.round((Hh-T0-B0-SH-SG)*0.22),PH=Hh-T0-B0-SH-SG-VH-6,bw=(W-RP-L)/N,cw=Math.max(1,bw*0.7),x=k=>L+(k+0.5)*bw,y=v=>T0+(hi-v)/(hi-lo)*PH,vy0=Hh-B0-SH-SG;
- let g="";for(const v of [hi,(hi+lo)/2,lo])g+=`<line x1="${L}" x2="${W-RP}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="var(--line)"/><text x="${W-RP+4}" y="${(y(v)+4).toFixed(1)}" font-size="10" fill="var(--mut)">${fmt(v)}</text>`;
+ let g=yGrid(L,W-RP,T0,T0+PH,lo,hi,4);
  const ZL=[];for(const z of ZN){if(z.hi<lo||z.lo>hi)continue;const col=z.type==="resistance"?"var(--up)":z.type==="support"?"var(--dn)":"#c27100",y1=y(Math.min(hi,z.hi)),y2=y(Math.max(lo,z.lo)),yc=y(Math.min(hi,Math.max(lo,(z.lo+z.hi)/2)));
   g+=`<rect x="${L}" y="${y1.toFixed(1)}" width="${(W-RP-L).toFixed(1)}" height="${Math.max(1.5,y2-y1).toFixed(1)}" fill="${col}" opacity=".12"><title>${z.label} ${fmt(z.lo)}～${fmt(z.hi)}｜強度 ${z.strength}（${z.strengthLabel}）｜有效測試 ${z.effectiveTests} 次</title></rect><line x1="${L}" x2="${W-RP}" y1="${yc.toFixed(1)}" y2="${yc.toFixed(1)}" stroke="${col}" stroke-dasharray="4 3" stroke-width="1"/>`
 ;ZL.push({y:yc,col,t:`${z.short} ${fmt(z.lo)}～${fmt(z.hi)}（${z.strengthLabel}）`});}
@@ -951,6 +951,7 @@ function candleChart(svg,rows,o){
    if(dn){if(r.h!=null)g+=tri(X,Math.max(T0+4,y(r.h)-9),false,4.5);g+=tri(X,ys(p.score)-8,false,3.5);}});}
  g+=`<text x="${L}" y="${Hh-4}" font-size="10" fill="var(--mut)">${rows[0].d}</text><text x="${W-RP}" y="${Hh-4}" font-size="10" fill="var(--mut)" text-anchor="end">${rows[N-1].d}</text>`;
  svg.innerHTML=g;
+ yHover(svg,[{x0:L,x1:W-RP,y0:T0,y1:T0+PH,lo,hi},{x0:L,x1:W-RP,y0:vy0-VH,y1:vy0,lo:0,hi:vmax,f:o.volFmt},SC?{x0:L,x1:W-RP,y0:vy0+SG,y1:vy0+SG+SH,lo:-100,hi:100,f:v=>`${sgn(v)}${fmt(v,1)}`}:null]);
  // 點選（或在圖上滑動）某一天：十字線＋下方顯示當天 K 棒與成交量；每次自動更新後保留選取的日期
  svg._cc={rows,N,x,y,L,RP,W,T0,Hh,B0,bw,ma:o.ma,volLabel:o.volLabel,volFmt:o.volFmt,score:SC};
  if(!svg._ccBound){svg._ccBound=1;svg.style.touchAction="pan-y";
@@ -1235,12 +1236,12 @@ function drawDed(){
  const vals=items.flatMap(i=>[...i.hist.filter(v=>v!=null),...i.rows.map(r=>r.ma)]);let hi=Math.max(...vals),lo=Math.min(...vals);if(hi===lo){hi+=1;lo-=1;}
  const pad=(hi-lo)*.08;hi+=pad;lo-=pad;const y=v=>10+(hi-v)/(hi-lo)*(Hh-30);
  const col=(a,b)=>{const p=(b-a)/a*100;return p>flat?"var(--up)":p<-flat?"var(--dn)":"var(--flat)";};
- let out=`<line x1="${x(nA-1).toFixed(1)}" x2="${x(nA-1).toFixed(1)}" y1="6" y2="${Hh-18}" stroke="var(--line)" stroke-dasharray="2 3"/><text x="${(x(nA-1)+4).toFixed(1)}" y="${Hh-6}" font-size="11" fill="var(--mut)">今天 → 預估</text>`;
+ let out=yGrid(8,W-RP-8,10,Hh-20,lo,hi,4,{side:"left"})+`<line x1="${x(nA-1).toFixed(1)}" x2="${x(nA-1).toFixed(1)}" y1="6" y2="${Hh-18}" stroke="var(--line)" stroke-dasharray="2 3"/><text x="${(x(nA-1)+4).toFixed(1)}" y="${Hh-6}" font-size="11" fill="var(--mut)">今天 → 預估</text>`;
  for(const it of items){const off=nA-it.hist.length,pts=[...it.hist.map((v,i)=>[off+i,v]),...it.rows.map((r,k)=>[nA-1+k+1,r.ma])];
   out+=`<g data-k="ma${it.N}">`;for(let j=1;j<pts.length;j++){const [i0,v0]=pts[j-1],[i1,v1]=pts[j];if(v0==null||v1==null)continue;
    out+=`<line x1="${x(i0).toFixed(1)}" y1="${y(v0).toFixed(1)}" x2="${x(i1).toFixed(1)}" y2="${y(v1).toFixed(1)}" stroke="${col(v0,v1)}" stroke-width="2"${i1>=nA?' stroke-dasharray="5 4"':""} stroke-linecap="round"/>`;}
   const last=pts[pts.length-1];out+=`<text x="${(x(last[0])+5).toFixed(1)}" y="${(y(last[1])+4).toFixed(1)}" font-size="11" fill="var(--ink)">MA${it.N}</text>`;out+=`</g>`;}
- s.innerHTML=out;
+ s.innerHTML=out;yHover(s,[{x0:8,x1:W-RP-8,y0:10,y1:Hh-20,lo,hi,side:"left"}]);
  // 點選或滑過某一天：實際日顯示當天均線、方向與扣抵值；預估日顯示假設收盤下的推演
  s._dc={nA,nF,N,x,W,RP,Hh,items};
  if(!s._dcBound){s._dcBound=1;s.style.touchAction="pan-y";
@@ -1282,7 +1283,7 @@ const MAC={5:"#e09b00",10:"#2f7de1",20:"#9b51e0",60:"#0a9e9e"};
 function drawMain(){
  const s=$("chart");if(!R){s.innerHTML="";return;}
  const W=s.clientWidth,Hh=s.clientHeight;if(!W||!Hh)return;const Z=R.series;
- const n=Z.close.length,N=Math.min(W<520?60:100,n),st=n-N,RP=W<520?8:52,pH=Math.round(Hh*.66),mT=pH+14,mH=Hh-mT-4;
+ const n=Z.close.length,N=Math.min(W<520?60:100,n),st=n-N,RP=W<520?42:52,pH=Math.round(Hh*.66),mT=pH+14,mH=Hh-mT-4;
  const x=i=>(i-st+.5)/N*(W-RP);
  const win=a=>a.slice(st).filter(v=>v!=null);
  const all=[...win(Z.close),...win(Z.upper),...win(Z.lower),...[5,10,20,60].flatMap(k=>win(Z.ma[k]))];
@@ -1294,12 +1295,12 @@ function drawMain(){
  const mx=Math.max(1e-9,...[Z.hist,Z.dif,Z.signal].flatMap(a=>a.slice(st).filter(v=>v!=null).map(Math.abs)));
  const ym=v=>mT+mH/2-v/mx*(mH/2-2),bwid=Math.max(1,(W-RP)/N*.6);
  let bars=`<g data-k="hist">`;if(Z.macdOk)for(let i=st;i<n;i++){const v=Z.hist[i];if(v==null)continue;const y0=ym(0),y1=ym(v);bars+=`<rect x="${(x(i)-bwid/2).toFixed(1)}" y="${Math.min(y0,y1).toFixed(1)}" width="${bwid.toFixed(1)}" height="${Math.max(.5,Math.abs(y1-y0)).toFixed(1)}" fill="${v>=0?"var(--up)":"var(--dn)"}" opacity=".75"/>`;}bars+="</g>";
- const ticks=W<520?"":[hi,(hi+lo)/2,lo].map(v=>`<text x="${W-RP+6}" y="${(y(v)+4).toFixed(1)}" font-size="11" fill="var(--mut)">${fmt(v)}</text>`).join("");
- s.innerHTML=`<line x1="0" x2="${W-RP}" y1="${pH+6}" y2="${pH+6}" stroke="var(--line)"/>${band}
+ const ticks=yGrid(0,W-RP,8,pH-8,lo,hi,4)+(Z.macdOk?yGrid(0,W-RP,ym(mx),ym(-mx),-mx,mx,2):"");
+ s.innerHTML=`${ticks}<line x1="0" x2="${W-RP}" y1="${pH+6}" y2="${pH+6}" stroke="var(--line)"/>${band}
  <path d="${path(Z.upper,y)}" fill="none" stroke="var(--mut)" stroke-width="1" stroke-dasharray="3 3" data-k="boll"/><path d="${path(Z.lower,y)}" fill="none" stroke="var(--mut)" stroke-width="1" stroke-dasharray="3 3" data-k="boll"/>
  ${[5,10,20,60].map(k=>`<path d="${path(Z.ma[k],y)}" fill="none" stroke="${MAC[k]}" stroke-width="1.4" data-k="ma${k}"/>`).join("")}
  <path d="${path(Z.close,y)}" fill="none" stroke="var(--ink)" stroke-width="2" data-k="c"/>
- <circle cx="${x(n-1).toFixed(1)}" cy="${y(Z.close[n-1]).toFixed(1)}" r="3.5" fill="${Z.partialLast?"var(--bg)":"var(--ink)"}" stroke="var(--ink)" stroke-width="1.5"/>${ticks}
+ <circle cx="${x(n-1).toFixed(1)}" cy="${y(Z.close[n-1]).toFixed(1)}" r="3.5" fill="${Z.partialLast?"var(--bg)":"var(--ink)"}" stroke="var(--ink)" stroke-width="1.5"/>
  <line x1="0" x2="${W-RP}" y1="${ym(0).toFixed(1)}" y2="${ym(0).toFixed(1)}" stroke="var(--line)"/>${bars}
  ${Z.macdOk?`<path d="${path(Z.dif,ym)}" fill="none" stroke="var(--ink)" stroke-width="1.3" data-k="dif"/><path d="${path(Z.signal,ym)}" fill="none" stroke="#e8590c" stroke-width="1.3" data-k="sig"/>`:""}
  <text x="4" y="${mT+10}" font-size="11" fill="var(--mut)">MACD</text>`;
@@ -1307,6 +1308,7 @@ function drawMain(){
  $("legend").querySelectorAll("[data-k]").forEach(e=>{e.style.cursor="pointer";tcBind(e,e.dataset.k);});
  // 點選或滑過某一天：十字線＋下方顯示當天的收盤、均線、布林、MACD；重畫時保留選取的日期
  s._tc={st,n,N,x,W,RP,Hh,pH,y,ym,Z};
+ yHover(s,[{x0:0,x1:W-RP,y0:8,y1:pH-8,lo,hi},Z.macdOk?{x0:0,x1:W-RP,y0:ym(mx),y1:ym(-mx),lo:-mx,hi:mx,f:v=>fmt(v,1)}:null]);
  if(!s._tcBound){s._tcBound=1;s.style.touchAction="pan-y";
   const pick=ev=>{const c=s._tc;if(!c)return;const r=s.getBoundingClientRect(),px=ev.clientX-r.left;if(px>c.W-c.RP+2)return;const k=Math.max(0,Math.min(c.N-1,Math.floor(px/((c.W-c.RP)/c.N))));s._sel=c.Z.dates[c.st+k];tcSel();};
   s.addEventListener("pointerdown",e=>{s._drag=1;pick(e);});s.addEventListener("pointermove",e=>{if(s._drag||e.pointerType==="mouse")pick(e);});
@@ -1415,7 +1417,7 @@ function histDayInfo(p,prev){   // 價格換回當時合約的實際價；漲跌
 function drawHist(){
  const s=$("hchart");const v=histView();if(!v||v.length<2){s.innerHTML="";return;}
  const W=s.clientWidth,Hh=s.clientHeight;if(!W||!Hh)return;
- const showP=$("hprice").checked,RP=W<520?34:46,L=6,top=showP?Math.round(Hh*.38):0,sT=showP?top+14:8,sH=Hh-sT-18,n=v.length;
+ const showP=$("hprice").checked,RP=W<520?44:50,L=6,top=showP?Math.round(Hh*.38):0,sT=showP?top+14:8,sH=Hh-sT-18,n=v.length;
  const x=k=>L+k/(n-1)*(W-RP-L),ys=val=>sT+(100-val)/200*sH;
  const T=S.thresholds;let o="";
  for(const [val,c,d] of [[0,"var(--mut)",""],[T.strongBull,"var(--up)","4 3"],[T.bull,"var(--up)","2 3"],[T.bear,"var(--dn)","2 3"],[T.strongBear,"var(--dn)","4 3"]])
@@ -1424,8 +1426,8 @@ function drawHist(){
   // 價格線依當天評價上色：偏多（≥ 偏多門檻）紅、偏空（≤ 偏空門檻）綠、其他灰；方便對照價格與評價
   const zc=sc=>sc==null?"var(--mut)":sc>=T.bull?"var(--up)":sc<=T.bear?"var(--dn)":"var(--flat)";
   for(let k=1;k<n;k++)o+=`<line x1="${x(k-1).toFixed(1)}" y1="${yp(v[k-1].close).toFixed(1)}" x2="${x(k).toFixed(1)}" y2="${yp(v[k].close).toFixed(1)}" stroke="${zc(v[k].score)}" stroke-width="2" stroke-linecap="round"/>`;
-  HPX={yp,top};
-  if(W>=520)o+=`<text x="${W-RP+4}" y="12" font-size="10" fill="var(--mut)">${fmt(hi)}</text><text x="${W-RP+4}" y="${top-4}" font-size="10" fill="var(--mut)">${fmt(lo)}</text>`;
+  HPX={yp,top,lo,hi};
+  o=yGrid(L,W-RP,6,top-6,lo,hi===lo?lo+1:hi,3)+o;
   o+=`<text x="${L}" y="${top+10}" font-size="11" fill="var(--mut)">多空評分</text><text x="${L}" y="12" font-size="11" fill="var(--mut)">價格（依當天評價上色）</text>`;} else HPX=null;
  o+=`<path d="${v.map((p,k)=>(k?"L":"M")+x(k).toFixed(1)+" "+ys(p.score).toFixed(1)).join("")}" fill="none" stroke="var(--ink)" stroke-width="2"/>`;
  const ev=E.scoreEvents(v,T);
@@ -1435,6 +1437,7 @@ function drawHist(){
  if(HSEL!=null){const k=v.findIndex(p=>p.d===HSEL);if(k>=0)o+=`<line x1="${x(k)}" x2="${x(k)}" y1="4" y2="${Hh-14}" stroke="var(--ink)" stroke-dasharray="2 2"/>`;}
  o+=`<text x="${L}" y="${Hh-2}" font-size="10" fill="var(--mut)">${v[0].d}</text><text x="${W-RP}" y="${Hh-2}" font-size="10" fill="var(--mut)" text-anchor="end">${v.at(-1).d}</text>`;
  s.innerHTML=o;
+ yHover(s,[HPX?{x0:L,x1:W-RP,y0:6,y1:top-6,lo:HPX.lo,hi:HPX.hi===HPX.lo?HPX.lo+1:HPX.hi}:null,{x0:L,x1:W-RP,y0:sT,y1:sT+sH,lo:-100,hi:100,f:v=>`${sgn(v)}${fmt(v,1)}`}]);
  const pick=ev2=>{const r=s.getBoundingClientRect(),k=Math.max(0,Math.min(n-1,Math.round((ev2.clientX-r.left-L)/(W-RP-L)*(n-1))));return k;};
  // 滑過／點選：十字線＋價格線與評分線上的點＋提示框（日期、當時價格與漲跌、當天評分與評價）
  const hov=k=>{let g=s.querySelector("#hhov");if(!g){g=document.createElementNS("http://www.w3.org/2000/svg","g");g.id="hhov";g.setAttribute("pointer-events","none");s.append(g);}
@@ -1635,12 +1638,29 @@ function avHL(k){const on=k!=null?k:AVSEL;const svg=$("ta_c3");if(!svg)return;
   p.style.opacity=on==null?"1":me?"1":key==="c"?".45":".12";p.setAttribute("stroke-width",me?"3.2":"1.6");if(me)p.parentNode.appendChild(p);});
  document.querySelectorAll("#ta_avleg [data-av],#ta_av tr[data-av]").forEach(e=>{const me=on!=null&&e.dataset.av===String(on);e.style.fontWeight=me?"700":"";e.style.opacity=on==null||me?"1":".5";e.style.background=me&&e.tagName==="TR"?"var(--bg)":"";});}
 function avBind(e,k){e.addEventListener("mouseenter",()=>avHL(k));e.addEventListener("mouseleave",()=>avHL(null));e.addEventListener("click",()=>{AVSEL=AVSEL===k?null:k;avHL(null);});}
+/* ---------- 縱軸刻度與水平十字線（所有線圖共用） ---------- */
+function niceTicks(lo,hi,n){const span=hi-lo;if(!(span>0)||!isFinite(span))return {ticks:[lo],step:1};const raw=span/(n||4),p=Math.pow(10,Math.floor(Math.log10(raw))),m=raw/p,st=(m<1.5?1:m<3?2:m<7?5:10)*p,t=[];
+ for(let v=Math.ceil(lo/st-1e-9)*st;v<=hi+st*1e-9;v+=st)t.push(Math.abs(v)<st*1e-9?0:+v.toPrecision(12));return {ticks:t,step:st};}
+const yTick=(v,st)=>st>=1?fmt(Math.round(v)):fmt(v,st>=0.1?1:st>=0.01?2:3);
+/** 刻度格線與數字：左右側 side＝"right"（預設，寫在右側留白）或 "left"（寫在圖內左側） */
+function yGrid(x0,x1,y0,y1,lo,hi,n,o={}){const {ticks,step}=niceTicks(lo,hi,n),y=v=>y0+(hi-v)/(hi-lo)*(y1-y0),f=o.f||(v=>yTick(v,step));
+ return ticks.map(v=>{const Y=y(v).toFixed(1);return `<line x1="${x0}" x2="${x1}" y1="${Y}" y2="${Y}" stroke="var(--line)" stroke-width=".8"/>`+(o.side==="left"?`<text x="${x0+2}" y="${(+Y-3).toFixed(1)}" font-size="9.5" fill="var(--mut)" stroke="var(--card)" stroke-width="3" paint-order="stroke">${f(v)}</text>`:`<text x="${x1+4}" y="${(+Y+3.5).toFixed(1)}" font-size="10" fill="var(--mut)">${f(v)}</text>`);}).join("");}
+/** 滑鼠（或手指）所在高度畫一條水平線並標出數值。panels：[{x0,x1,y0,y1,lo,hi,f,side}]，y0 對應 hi、y1 對應 lo */
+function yHover(svg,panels){svg._yp=panels.filter(Boolean);
+ if(svg._ypBound)return;svg._ypBound=1;const NS="http://www.w3.org/2000/svg";
+ const hide=()=>{const g=svg.querySelector(".yh");if(g)g.remove();};
+ svg.addEventListener("pointermove",ev=>{const P=svg._yp||[],r=svg.getBoundingClientRect(),px=ev.clientX-r.left,py=ev.clientY-r.top,p=P.find(q=>py>=q.y0&&py<=q.y1&&px>=q.x0-2);if(!p){hide();return;}
+  if(ev.pointerType!=="mouse"&&!(ev.buttons||ev.pressure))return;
+  const v=p.hi-(py-p.y0)/(p.y1-p.y0)*(p.hi-p.lo),txt=(p.f||(x=>fmt(x,Math.abs(p.hi-p.lo)<5?2:Math.abs(p.hi-p.lo)<100?1:0)))(v);
+  let g=svg.querySelector(".yh");if(!g){g=document.createElementNS(NS,"g");g.setAttribute("class","yh");g.setAttribute("pointer-events","none");svg.append(g);}
+  const left=p.side==="left",w=Math.max(30,txt.length*6.2+8),lx=left?p.x0:p.x1+1;
+  g.innerHTML=`<line x1="${p.x0}" x2="${p.x1}" y1="${py.toFixed(1)}" y2="${py.toFixed(1)}" stroke="var(--ink)" stroke-width=".8" stroke-dasharray="3 3" opacity=".7"/><rect x="${lx.toFixed(1)}" y="${(py-8).toFixed(1)}" width="${w.toFixed(1)}" height="16" rx="3" fill="var(--ink)"/><text x="${(lx+4).toFixed(1)}" y="${(py+4).toFixed(1)}" font-size="10.5" font-weight="600" fill="var(--bg)">${txt}</text>`;});
+ svg.addEventListener("pointerleave",hide);}
 function lineChart(svg,dates,series,o={}){
  const W=svg.clientWidth,Hh=svg.clientHeight;if(!W||!Hh)return;const n=dates.length,L=8,RP=W<520?40:62,T0=8,B0=20;
  let vals=series.flatMap(s=>s.v.filter(v=>v!=null&&isFinite(v)));if(o.marks)vals=vals.concat(o.marks.map(m=>m.y).filter(v=>v!=null));
  let lo=o.fixed?o.fixed[0]:Math.min(...vals),hi=o.fixed?o.fixed[1]:Math.max(...vals);if(o.zero){lo=Math.min(lo,0);hi=Math.max(hi,0);}if(hi===lo){hi+=1;lo-=1;}
- const x=k=>L+k/Math.max(1,n-1)*(W-RP-L),y=v=>T0+(hi-v)/(hi-lo)*(Hh-T0-B0);let g="";
- for(const v of [hi,(hi+lo)/2,lo])g+=`<line x1="${L}" x2="${W-RP}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="var(--line)"/><text x="${W-RP+4}" y="${(y(v)+4).toFixed(1)}" font-size="10" fill="var(--mut)">${fmt(v)}</text>`;
+ const x=k=>L+k/Math.max(1,n-1)*(W-RP-L),y=v=>T0+(hi-v)/(hi-lo)*(Hh-T0-B0);let g=yGrid(L,W-RP,T0,Hh-B0,lo,hi,4);
  if(o.zero)g+=`<line x1="${L}" x2="${W-RP}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}" stroke="var(--mut)"/>`;
  for(const s of series){let d="",pen=false;s.v.forEach((v,k)=>{if(v==null){pen=false;return;}d+=(pen?"L":"M")+x(k).toFixed(1)+" "+y(v).toFixed(1);pen=true;});
   if(s.fill)g+=`<path d="${d}L${x(n-1).toFixed(1)} ${y(0).toFixed(1)}L${x(0).toFixed(1)} ${y(0).toFixed(1)}Z" fill="${s.c}" opacity=".15"/>`;
@@ -1650,14 +1670,14 @@ function lineChart(svg,dates,series,o={}){
   else g+=`<path d="M${X-5} ${Y+(m.up?9:-9)}L${X+5} ${Y+(m.up?9:-9)}L${X} ${Y+(m.up?2:-2)}Z" fill="${m.c}"/>`;}
  g+=`<text x="${L}" y="${Hh-4}" font-size="10" fill="var(--mut)">${dates[0]||""}</text><text x="${W-RP}" y="${Hh-4}" font-size="10" fill="var(--mut)" text-anchor="end">${dates[n-1]||""}</text>`;
  if(o.legend)g+=o.legend.map((t,k)=>`<text x="${L+6+k*80}" y="${T0+10}" font-size="11" fill="${series[k].c}">${t}</text>`).join("");
- svg.innerHTML=g;}
+ svg.innerHTML=g;yHover(svg,[{x0:L,x1:W-RP,y0:T0,y1:Hh-B0,lo,hi}]);}
 function barChart(svg,labels,values){
  const W=svg.clientWidth,Hh=svg.clientHeight;if(!W||!Hh||!values.length)return;const n=values.length,L=8,RP=W<520?40:62,T0=8,B0=20;
  let lo=Math.min(0,...values),hi=Math.max(0,...values);if(hi===lo)hi+=1;const y=v=>T0+(hi-v)/(hi-lo)*(Hh-T0-B0),bw=(W-RP-L)/n;
  let g=`<line x1="${L}" x2="${W-RP}" y1="${y(0)}" y2="${y(0)}" stroke="var(--mut)"/>`;
  values.forEach((v,k)=>{const a=y(Math.max(v,0)),b=y(Math.min(v,0));g+=`<rect x="${(L+k*bw+bw*.15).toFixed(1)}" y="${a.toFixed(1)}" width="${Math.max(1,bw*.7).toFixed(1)}" height="${Math.max(.5,b-a).toFixed(1)}" fill="${v>=0?"var(--up)":"var(--dn)"}"/>`;});
- for(const v of [hi,lo])g+=`<text x="${W-RP+4}" y="${(y(v)+4).toFixed(1)}" font-size="10" fill="var(--mut)">${fmt(v)}</text>`;
- g+=`<text x="${L}" y="${Hh-4}" font-size="10" fill="var(--mut)">${labels[0]}</text><text x="${W-RP}" y="${Hh-4}" font-size="10" fill="var(--mut)" text-anchor="end">${labels[n-1]}</text>`;svg.innerHTML=g;}
+ g=yGrid(L,W-RP,T0,Hh-B0,lo,hi,4)+g;
+ g+=`<text x="${L}" y="${Hh-4}" font-size="10" fill="var(--mut)">${labels[0]}</text><text x="${W-RP}" y="${Hh-4}" font-size="10" fill="var(--mut)" text-anchor="end">${labels[n-1]}</text>`;svg.innerHTML=g;yHover(svg,[{x0:L,x1:W-RP,y0:T0,y1:Hh-B0,lo,hi}]);}
 const ro2=new ResizeObserver(()=>{if(BTR&&BTR.draws&&!$("v3").classList.contains("hide"))BTR.draws();});ro2.observe($("v3"));
 
 /* 評分有效性 */
