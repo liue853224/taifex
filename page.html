@@ -3,7 +3,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>交易評價</title>
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
-<link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png?v=__ICONV__"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=__ICONV__"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=__ICONV__"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <meta name="apple-mobile-web-app-title" content="交易評價"><meta name="theme-color" content="#18191a">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#f4f3ef,#121314);--card:light-dark(#fff,#1c1d1f);--ink:light-dark(#18191a,#ececea);
@@ -130,8 +130,9 @@ details summary{cursor:pointer;color:var(--mut);font-size:14px;padding:6px 0}
     <div>開盤<b id="o">—</b></div><div>最高<b id="h">—</b></div><div>最低<b id="l">—</b></div><div>昨收/參考<b id="r">—</b></div>
     <div><span id="spl">加權現貨</span><b id="sp">—</b></div><div><span id="bsl">基差</span><b id="bs">—</b></div><div>買/賣<b id="ba">—</b></div><div>成交量<b id="vo">—</b></div>
   </div>
-  <h3 style="margin-top:14px">台指期 K 線</h3>
-  <div class="fig" id="kfig" style="height:260px"><svg id="kchart" role="img" aria-label="台指期近 60 日 K 線、均線與成交量"></svg></div>
+  <h3 style="margin-top:14px">台指期 K 線與多空評分</h3>
+  <div class="seg" id="krange"><button data-n="60" class="on">60 日</button><button data-n="120">120 日</button><label class="chk2" style="margin-left:auto"><input type="checkbox" id="kscore" checked> 疊加評分</label></div>
+  <div class="fig" id="kfig" style="height:340px"><svg id="kchart" role="img" aria-label="台指期近 60 日 K 線、均線與成交量"></svg></div>
   <h3 style="margin-top:10px">加權指數 K 線</h3>
   <div class="fig" id="sfig" style="height:260px"><svg id="schart" role="img" aria-label="加權指數近 60 日 K 線、均線與成交金額"></svg></div>
   <table class="kv" id="sinfo"></table>
@@ -875,7 +876,8 @@ function candleChart(svg,rows,o){
  // 支撐壓力帶：最近的一條有效支撐與壓力即使在畫面外也納入縱軸，其他只畫畫面內的
  const ZN=(o.zones||[]);for(const z of ZN)if(z.near){lo=Math.min(lo,z.lo);hi=Math.max(hi,z.hi);}
  if(hi===lo){hi+=1;lo-=1;}
- const L=8,RP=W<520?44:62,T0=20,B0=18,VH=Math.round((Hh-T0-B0)*0.22),PH=Hh-T0-B0-VH-6,bw=(W-RP-L)/N,cw=Math.max(1,bw*0.7),x=k=>L+(k+0.5)*bw,y=v=>T0+(hi-v)/(hi-lo)*PH,vy0=Hh-B0;
+ const SC=o.score,SH=SC?Math.round((Hh-20-18)*0.27):0,SG=SC?10:0;   // 評分面板（選填）：放在成交量下方，與 K 棒共用日期軸
+ const L=8,RP=W<520?44:62,T0=20,B0=18,VH=Math.round((Hh-T0-B0-SH-SG)*0.22),PH=Hh-T0-B0-SH-SG-VH-6,bw=(W-RP-L)/N,cw=Math.max(1,bw*0.7),x=k=>L+(k+0.5)*bw,y=v=>T0+(hi-v)/(hi-lo)*PH,vy0=Hh-B0-SH-SG;
  let g="";for(const v of [hi,(hi+lo)/2,lo])g+=`<line x1="${L}" x2="${W-RP}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="var(--line)"/><text x="${W-RP+4}" y="${(y(v)+4).toFixed(1)}" font-size="10" fill="var(--mut)">${fmt(v)}</text>`;
  const ZL=[];for(const z of ZN){if(z.hi<lo||z.lo>hi)continue;const col=z.type==="resistance"?"var(--up)":z.type==="support"?"var(--dn)":"#c27100",y1=y(Math.min(hi,z.hi)),y2=y(Math.max(lo,z.lo)),yc=y(Math.min(hi,Math.max(lo,(z.lo+z.hi)/2)));
   g+=`<rect x="${L}" y="${y1.toFixed(1)}" width="${(W-RP-L).toFixed(1)}" height="${Math.max(1.5,y2-y1).toFixed(1)}" fill="${col}" opacity=".12"><title>${z.label} ${fmt(z.lo)}～${fmt(z.hi)}｜強度 ${z.strength}（${z.strengthLabel}）｜有效測試 ${z.effectiveTests} 次</title></rect><line x1="${L}" x2="${W-RP}" y1="${yc.toFixed(1)}" y2="${yc.toFixed(1)}" stroke="${col}" stroke-dasharray="4 3" stroke-width="1"/>`
@@ -893,10 +895,22 @@ function candleChart(svg,rows,o){
  for(const [n,col,a] of o.ma){let d="",pen=false;a.forEach((v,k)=>{if(v==null){pen=false;return;}d+=(pen?"L":"M")+x(k).toFixed(1)+" "+y(v).toFixed(1);pen=true;});g+=`<path d="${d}" fill="none" stroke="${col}" stroke-width="1.1"/>`;}
  let lx=L;for(const [t,c] of o.ma.map(m=>[m[0],m[1]])){g+=`<text x="${lx}" y="${T0-8}" font-size="10" fill="${c}">${t}</text>`;lx+=t.length*8+12;}
  g+=`<text x="${L}" y="${(vy0-VH-2).toFixed(1)}" font-size="9" fill="var(--mut)">${o.volLabel}</text>`;
+ if(SC){const s0=vy0+SG,ys=v=>s0+(100-Math.max(-100,Math.min(100,v)))/200*SH,T=S.thresholds;
+  g+=`<line x1="${L}" x2="${W-RP}" y1="${s0-SG/2}" y2="${s0-SG/2}" stroke="var(--line)"/>`;
+  for(const [val,c,d] of [[0,"var(--mut)",""],[T.bull,"var(--up)","2 3"],[T.bear,"var(--dn)","2 3"]])g+=`<line x1="${L}" x2="${W-RP}" y1="${ys(val).toFixed(1)}" y2="${ys(val).toFixed(1)}" stroke="${c}" stroke-dasharray="${d}" opacity=".8"/>${val?`<text x="${W-RP+4}" y="${(ys(val)+(val>0?0:7)).toFixed(1)}" font-size="9" fill="var(--mut)">${val>0?"+":""}${val}</text>`:""}`;
+  let d="",pen=false;SC.forEach((p,k)=>{if(!p||p.score==null){pen=false;return;}d+=(pen?"L":"M")+x(k).toFixed(1)+" "+ys(p.score).toFixed(1);pen=true;});
+  g+=`<path d="${d}" fill="none" stroke="var(--ink)" stroke-width="1.6"/>`;
+  const last=SC[N-1];if(last&&last.provisional&&last.score!=null)g+=`<circle cx="${x(N-1).toFixed(1)}" cy="${ys(last.score).toFixed(1)}" r="3" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.3"/>`;
+  g+=`<text x="${L}" y="${(s0+9).toFixed(1)}" font-size="9" fill="var(--mut)">多空評分</text>`;
+  // 轉折日：K 棒上方／下方與評分線上各標一個三角形（▲ 由負轉正、站上偏多；▼ 由正轉負、跌破偏空）
+  SC.forEach((p,k)=>{if(!p||!p.ev||!p.ev.length)return;const up=p.ev.some(e=>e.type==="neg2pos"||e.type==="bullUp"),dn=p.ev.some(e=>e.type==="pos2neg"||e.type==="bearDown"),X=x(k),r=rows[k],tt=`${r.d} ${p.ev.map(e=>e.label).join("、")}（評分 ${sgn(p.score)}${fmt(p.score,1)}）`;
+   const tri=(cx,cy,isUp,sz)=>`<path d="M${(cx-sz).toFixed(1)} ${(cy+(isUp?sz*.8:-sz*.8)).toFixed(1)}L${(cx+sz).toFixed(1)} ${(cy+(isUp?sz*.8:-sz*.8)).toFixed(1)}L${cx.toFixed(1)} ${(cy+(isUp?-sz*.8:sz*.8)).toFixed(1)}Z" fill="${isUp?"var(--up)":"var(--dn)"}"><title>${tt}</title></path>`;
+   if(up){if(r.l!=null)g+=tri(X,Math.min(T0+PH-4,y(r.l)+9),true,4.5);g+=tri(X,ys(p.score)+8,true,3.5);}
+   if(dn){if(r.h!=null)g+=tri(X,Math.max(T0+4,y(r.h)-9),false,4.5);g+=tri(X,ys(p.score)-8,false,3.5);}});}
  g+=`<text x="${L}" y="${Hh-4}" font-size="10" fill="var(--mut)">${rows[0].d}</text><text x="${W-RP}" y="${Hh-4}" font-size="10" fill="var(--mut)" text-anchor="end">${rows[N-1].d}</text>`;
  svg.innerHTML=g;
  // 點選（或在圖上滑動）某一天：十字線＋下方顯示當天 K 棒與成交量；每次自動更新後保留選取的日期
- svg._cc={rows,N,x,y,L,RP,W,T0,Hh,B0,bw,ma:o.ma,volLabel:o.volLabel,volFmt:o.volFmt};
+ svg._cc={rows,N,x,y,L,RP,W,T0,Hh,B0,bw,ma:o.ma,volLabel:o.volLabel,volFmt:o.volFmt,score:SC};
  if(!svg._ccBound){svg._ccBound=1;svg.style.touchAction="pan-y";
   const pick=ev=>{const c=svg._cc;if(!c)return;const r=svg.getBoundingClientRect(),px=ev.clientX-r.left;const k=Math.max(0,Math.min(c.N-1,Math.floor((px-c.L)/c.bw)));svg._sel=c.rows[k].d;ccSel(svg);};
   svg.addEventListener("pointerdown",e=>{svg._drag=1;pick(e);});svg.addEventListener("pointermove",e=>{if(svg._drag||e.pointerType==="mouse")pick(e);});
@@ -915,8 +929,12 @@ function ccSel(svg){
  const cells=[["開",fmt(r.o)],["高",fmt(r.h)],["低",fmt(r.l)],["收",fmt(r.c),cls2(ch)],
   ["漲跌",ch==null?"—":`${sgn(ch)}${fmt(ch)}（${sgn(ch)}${(ch/pc*100).toFixed(2)}%）`,cls2(ch)],["振幅",r.h!=null&&r.l!=null&&pc?`${fmt(r.h-r.l)}（${((r.h-r.l)/pc*100).toFixed(2)}%）`:"—"],
   [c.volLabel.replace(/（.*/,""),r.v?c.volFmt(r.v):"—",r.live?"fl":vch==null?"":vch>0?"up":vch<0?"dn":"fl"],["量比前日",r.live?"盤中未完成":vch==null?"—":`${vch>0?"+":""}${vch.toFixed(1)}%`,r.live?"fl":cls2(vch)]];
+ const sp=c.score&&c.score[k];
+ if(c.score){const T=S.thresholds,sc=sp&&sp.score,lab=sc==null?"—":sc>=T.strongBull?"強勢多頭":sc>=T.bull?"偏多":sc<=T.strongBear?"強勢空頭":sc<=T.bear?"偏空":"中性",pv=k>0&&c.score[k-1]?c.score[k-1].score:null,dv=sc!=null&&pv!=null?sc-pv:null;
+  cells.push(["多空評分"+(sp&&sp.provisional?"（暫時）":""),sc==null?"—":`${sgn(sc)}${fmt(sc,1)}`,cls(sc)],["評價",lab,cls(sc)],["評分變化",dv==null?"—":`${sgn(dv)}${fmt(dv,1)}`,cls(dv)],["轉折",sp&&sp.ev&&sp.ev.length?sp.ev.map(e=>(e.type==="neg2pos"||e.type==="bullUp"?"▲":"▼")+e.label).join("、"):"—",sp&&sp.ev&&sp.ev.length?(sp.ev.some(e=>e.type==="neg2pos"||e.type==="bullUp")?"up":"dn"):""]);}
  box.innerHTML="";box.append(el("div",{class:"cch",text:`${r.d}${r.live?"（盤中，尚未收盤）":""}${svg._sel?"":"　最新一天；點圖上任一天可查看"}`}));
  const g=el("div",{class:"ccg"});for(const [a,b,cl] of cells)g.append(el("div",{},el("span",{text:a}),el("b",{class:cl||"",text:b})));box.append(g);
+ if(c.score&&sp&&sp.score!=null&&svg._sel){const bt=el("button",{class:"btn2",text:"查看這天的八因子明細"});bt.style.marginTop="8px";bt.onclick=()=>{const H0=histPoints(),q=H0&&H0.pts.find(x=>x.d===r.d);if(!q)return;HSEL=q.d;showHistDay(q);drawHist();$("hday").scrollIntoView({behavior:"smooth",block:"start"});};box.append(bt);}
  const ex=[ma,(r.tip||"").trim()].filter(Boolean).join("　");if(ex)box.append(el("div",{class:"note",text:ex}));
 }
 const smaArr=(a,n)=>a.map((_,i)=>{if(i<n-1)return null;let s=0;for(let j=i-n+1;j<=i;j++){if(a[j]==null)return null;s+=a[j];}return s/n;});
@@ -943,13 +961,22 @@ function spotZones(srows,P){
 /** 最近的有效支撐／壓力（與 K 線圖色帶、風報比試算同一套） */
 function nearestValid(){const zs=R&&R.series?chartZones(R.series):[];return {sup:zs.find(z=>z.short==="撐")||null,res:zs.find(z=>z.short==="壓")||null,cur:zs.find(z=>z.short==="現價區")||null};}
 const zTxt=z=>`${fmt(z.lo)} ～ ${fmt(z.hi)}（${z.strengthLabel}，強度 ${z.strength}）`;
+/* 台指期 K 線的評分疊加：用「多空評分歷史走勢」同一份每日評分（每天只用當天收盤以前的資料），轉折日規則也相同 */
+let KRANGE=60;
+document.querySelectorAll("#krange button").forEach(b=>b.onclick=()=>{document.querySelectorAll("#krange button").forEach(x=>x.classList.toggle("on",x===b));KRANGE=+b.dataset.n;drawKline();});
+$("kscore").addEventListener("change",()=>{$("kfig").style.height=$("kscore").checked?"340px":"260px";drawKline();});
+function kScore(dates){
+ const H0=histPoints();if(!H0||!H0.pts.length)return null;const pts=H0.pts,pos={};pts.forEach((p,i)=>{pos[p.d]=i;});
+ const i0=pos[dates[0]],lo=Math.max(0,(i0==null?0:i0)-1),win=pts.slice(lo),ev=E.scoreEvents(win,S.thresholds),evd={};ev.forEach(e=>{(evd[e.d]=evd[e.d]||[]).push(e);});
+ return dates.map(d=>{const p=pts[pos[d]];return p?{score:p.score,provisional:!!p.provisional,ev:evd[d]||[]}:null;});
+}
 function drawKline(){
  const Z=R&&R.series;if(!Z){$("kchart").innerHTML="";$("schart").innerHTML="";return;}
- const N=Math.min(60,Z.dates.length),k0=Z.dates.length-N,idx=[...Array(N).keys()].map(i=>i+k0),last=Z.dates.length-1,raw=(a,i)=>a&&a[i]!=null?a[i]-(Z.adj?Z.adj[i]:0):null;
+ const N=Math.min(KRANGE,Z.dates.length),k0=Z.dates.length-N,idx=[...Array(N).keys()].map(i=>i+k0),last=Z.dates.length-1,raw=(a,i)=>a&&a[i]!=null?a[i]-(Z.adj?Z.adj[i]:0):null;
  const SK=(SA&&SA.ohlc)||{},SX=(SA&&SA.idx)||{},SM=(SA&&SA.map)||{},si=Q&&Q.spotInfo;
  // 台指期：實際成交價（換月時會跳一次）
  const fr=idx.map(i=>{const sp=SK[Z.dates[i]]?SK[Z.dates[i]].c:SX[Z.dates[i]];const c=raw(Z.close,i);return {d:Z.dates[i],o:raw(Z.open,i),h:raw(Z.high,i),l:raw(Z.low,i),c,v:Z.vol[i],pv:i>0&&Z.vol[i-1]?Z.vol[i-1]:null,live:Z.partialLast&&i===last,tip:sp!=null&&c!=null?`　基差 ${fmt(c-sp)}`:""};});
- candleChart($("kchart"),fr,{ma:[[5,"var(--mut)"],[10,"#9b59b6"],[20,"#c58a00"],[60,"#3b7bd6"]].filter(m=>Z.ma[m[0]]).map(([n,c])=>["MA"+n,c,idx.map(i=>raw(Z.ma[n],i))]),volLabel:"成交量（口）",volFmt:v=>fmt(v)+" 口",zones:chartZones(Z)});
+ candleChart($("kchart"),fr,{ma:[[5,"var(--mut)"],[10,"#9b59b6"],[20,"#c58a00"],[60,"#3b7bd6"]].filter(m=>Z.ma[m[0]]).map(([n,c])=>["MA"+n,c,idx.map(i=>raw(Z.ma[n],i))]),volLabel:"成交量（口）",volFmt:v=>fmt(v)+" 口",zones:chartZones(Z),score:$("kscore").checked?kScore(idx.map(i=>Z.dates[i])):null});
  // 加權指數：證交所每日開高低收；盤中只畫即時點
  const dates=Object.keys(SK).concat(Object.keys(SX)).filter((d,i,a)=>a.indexOf(d)===i).sort(),srows=dates.map(d=>SK[d]?{d,...SK[d],v:SM[d]??null}:{d,c:SX[d],v:SM[d]??null});
  const today=tpeToday();if(si&&si.kind==="即時"&&isFinite(Q.spot)&&!srows.some(r=>r.d===today))srows.push({d:today,c:Q.spot,live:true});

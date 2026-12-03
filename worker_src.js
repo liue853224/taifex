@@ -450,7 +450,7 @@ async function handle(url, req) {
       return new Response(Uint8Array.from(atob(ICONS[n]), c => c.charCodeAt(0)), { headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" } });
     }
     case "/manifest.webmanifest": return new Response(JSON.stringify({ name: "交易評價", short_name: "交易評價", start_url: "/", display: "standalone", background_color: "#121314", theme_color: "#18191a",
-      icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }, { src: "/icon-512.png", sizes: "512x512", type: "image/png" }] }), { headers: { "content-type": "application/manifest+json; charset=utf-8", "cache-control": "public, max-age=86400" } });
+      icons: [{ src: "/icon-192.png?v=__ICONV__", sizes: "192x192", type: "image/png" }, { src: "/icon-512.png?v=__ICONV__", sizes: "512x512", type: "image/png" }] }), { headers: { "content-type": "application/manifest+json; charset=utf-8", "cache-control": "public, max-age=86400" } });
     case "/core.js": return new Response(CORE_JS, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });
     case "/api": return json(API_DOC);
     case "/api/quote": return json(await getQuote(productOf(url), url.searchParams.get("session"), url.searchParams.get("primary")));
