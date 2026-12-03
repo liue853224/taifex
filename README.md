@@ -1,4 +1,4 @@
-# 台指期多空判斷（Cloudflare Worker）
+# 交易評價（台指期多空判斷，Cloudflare Worker）
 
 手機用的台指期多空評分、技術分析、回測與 Discord 推播。
 

@@ -1,4 +1,4 @@
-// 台指期多空判斷 — Cloudflare Worker 版
+// 交易評價（台指期多空判斷）— Cloudflare Worker 版
 // 把整個檔案貼到 Cloudflare Workers 的程式碼編輯器，按 Deploy 即可。不需要任何 API Key。
 // 報價來源：期交所 mis.taifex.com.tw（即時）、www.taifex.com.tw（每日行情）、證交所 mis.twse.com.tw（加權指數）
 // 本工具只依你設定的規則計分，不構成投資建議；所有預設權重與門檻都是待回測驗證的策略參數。
@@ -333,7 +333,7 @@ async function historyFor(s, years) {
 const MKT_API = ["/api/chip", "/api/oi", "/api/basis", "/api/breadth", "/api/options", "/api/global-market", "/api/events"];
 const COST_NOTE = "手續費、期貨交易稅、滑價與轉倉成本依 config 計算；保證金為假設值，未模擬追繳。";
 const API_DOC = {
-  description: "台指期多空判斷唯讀 JSON API（時區 Asia/Taipei）。所有分析端點可加 ?product=TXF|MXF|TMF&session=auto|day|night&settings=<base64url JSON>&future=價1,價2,…",
+  description: "交易評價（台指期多空判斷）唯讀 JSON API（時區 Asia/Taipei）。所有分析端點可加 ?product=TXF|MXF|TMF&session=auto|day|night&settings=<base64url JSON>&future=價1,價2,…",
   endpoints: {
     "/api/quote": "最新報價、更新時間、日夜盤狀態",
     "/api/history": "近月回溯調整日 K（預設日盤＋夜盤全日 K，可用 settings 的 kline: \"day\" 改成只含日盤）、週 K、換月紀錄",
@@ -449,7 +449,7 @@ async function handle(url, req) {
       const p0 = url.pathname, n = p0 === "/favicon.ico" ? 32 : p0 === "/apple-touch-icon.png" ? 180 : +p0.match(/\d+/)[0];
       return new Response(Uint8Array.from(atob(ICONS[n]), c => c.charCodeAt(0)), { headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" } });
     }
-    case "/manifest.webmanifest": return new Response(JSON.stringify({ name: "台指期多空判斷", short_name: "台指期多空", start_url: "/", display: "standalone", background_color: "#121314", theme_color: "#18191a",
+    case "/manifest.webmanifest": return new Response(JSON.stringify({ name: "交易評價", short_name: "交易評價", start_url: "/", display: "standalone", background_color: "#121314", theme_color: "#18191a",
       icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }, { src: "/icon-512.png", sizes: "512x512", type: "image/png" }] }), { headers: { "content-type": "application/manifest+json; charset=utf-8", "cache-control": "public, max-age=86400" } });
     case "/core.js": return new Response(CORE_JS, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });
     case "/api": return json(API_DOC);
@@ -523,7 +523,7 @@ const ALERT_DEF = { stop: true, summary: true, signal: true };   // 停損（看
 const tpeMin = ms => { const d = new Date(ms + 8 * 3600e3); return { iso: d.toISOString().slice(0, 10), min: d.getUTCHours() * 60 + d.getUTCMinutes(), wd: d.getUTCDay(), hm: d.toISOString().slice(11, 16) }; };
 async function discord(content) {
   if (!ENV.DISCORD_WEBHOOK) throw new Error("尚未設定 DISCORD_WEBHOOK");
-  const r = await fetch(ENV.DISCORD_WEBHOOK, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "台指期提醒", content: content.slice(0, 1900), allowed_mentions: { parse: [] } }) });
+  const r = await fetch(ENV.DISCORD_WEBHOOK, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "交易評價", content: content.slice(0, 1900), allowed_mentions: { parse: [] } }) });
   if (!r.ok) throw new Error("Discord 回應 HTTP " + r.status);
 }
 const kvGet = async k => { if (!ENV.ALERTS) return null; try { return await ENV.ALERTS.get(k, "json"); } catch (e) { return null; } };
@@ -701,7 +701,7 @@ async function alertApi(url, req) {
     await kvPut("cfg", { position: pos, opts: { stop: !!opts.stop, summary: !!opts.summary, signal: !!opts.signal }, settings, syncedAt: new Date().toISOString() });
     return json({ ok: true, position: pos });
   }
-  if (url.pathname === "/api/alerts/test") { try { await discord("✅ 台指期提醒：測試訊息，推播設定成功。"); return json({ ok: true }); } catch (e) { return json({ error: e.message }, 502); } }
+  if (url.pathname === "/api/alerts/test") { try { await discord("✅ 交易評價：測試訊息，推播設定成功。"); return json({ ok: true }); } catch (e) { return json({ error: e.message }, 502); } }
   if (url.pathname === "/api/alerts/run") {   // 手動檢查（預設只模擬、不真的送出）；now 只用於測試
     const dry = url.searchParams.get("dry") !== "0", n = Date.parse(url.searchParams.get("now") || ""); return json(await runAlerts({ dry, now: isFinite(n) ? n : undefined, forceSig: url.searchParams.get("sig") === "1" })); }
   return json({ error: "Not found" }, 404);
