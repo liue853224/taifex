@@ -26,6 +26,9 @@ table.ov td:first-child,#tp_tab td:first-child,#psum td:first-child{white-space:
 #sinfo td:first-child{white-space:nowrap;padding-right:10px}#sinfo{width:100%}#sinfo td:last-child{font-size:14px;white-space:normal;text-align:right}
 .tabs button.on{background:var(--acc);color:var(--bg)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:14px}
+.card>h2.fh{cursor:pointer;position:relative;padding-right:26px;user-select:none;-webkit-tap-highlight-color:transparent}.card>h2.fh::after{content:"";position:absolute;right:6px;top:50%;width:8px;height:8px;margin-top:-7px;border-right:2px solid var(--mut);border-bottom:2px solid var(--mut);transform:rotate(45deg);transition:transform .15s}
+.card.fold{padding-top:14px;padding-bottom:14px}.card.fold>h2.fh{margin:0}.card.fold>h2.fh::after{transform:rotate(-45deg);margin-top:-4px}.card.fold>*:not(h2){display:none!important}
+@media(max-width:600px){.card{padding:14px;margin-bottom:10px;border-radius:14px}.card.fold{padding-top:12px;padding-bottom:12px}}
 .big{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .price{font-size:clamp(40px,11vw,60px);font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
 .chg{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
@@ -134,10 +137,10 @@ details summary{cursor:pointer;color:var(--mut);font-size:14px;padding:6px 0}
   <h3 style="margin-top:14px">台指期 K 線與多空評分</h3>
   <div class="seg" id="krange"><button data-n="60" class="on">60 日</button><button data-n="120">120 日</button><label class="chk2" style="margin-left:auto"><input type="checkbox" id="kscore" checked> 疊加評分</label></div>
   <div class="fig" id="kfig" style="height:340px"><svg id="kchart" role="img" aria-label="台指期近 60 日 K 線、均線與成交量"></svg></div>
-  <h3 style="margin-top:10px">加權指數 K 線</h3>
+  <details id="sdet" style="margin-top:10px"><summary><b>加權指數 K 線</b></summary>
   <div class="fig" id="sfig" style="height:260px"><svg id="schart" role="img" aria-label="加權指數近 60 日 K 線、均線與成交金額"></svg></div>
   <table class="kv" id="sinfo"></table>
-  <p class="note" id="sinfo_n"></p>
+  <p class="note" id="sinfo_n"></p></details>
   <div class="row2"><p class="note" id="cnote"></p></div>
 </div>
 
@@ -441,8 +444,17 @@ let MSGS=[];
 function msg(t,bad){MSGS.push({t,bad:!!bad});const e=$("errs");e.innerHTML="";const bads=MSGS.filter(m=>m.bad).map(m=>m.t),rest=MSGS.filter(m=>!m.bad).map(m=>m.t);
  if(bads.length)e.append(warnBox(bads,true));if(rest.length)e.append(warnBox(rest));}
 
+/* ---------- 卡片收合（手機上頁面太長）：點卡片標題展開／收起；常用卡片預設展開，其餘收起，記住你的選擇 ---------- */
+function foldInit(root){const FOLD_KEY="taifex_fold",FOLD_OPEN=["趨勢評分","市場狀態與評分動能","技術指標","交易規劃","評分策略","我的部位","評分策略回測"];
+ const foldKey=c=>{const h=c.querySelector(":scope>h2");return h?h.textContent.replace(/\s+/g," ").trim().slice(0,24):null;};let st={};try{st=JSON.parse(localStorage.getItem(FOLD_KEY)||"{}")||{};}catch(e){}
+ (root||document).querySelectorAll("section .card").forEach(c=>{const h=c.querySelector(":scope>h2");if(!h||h.dataset.fi)return;h.dataset.fi="1";h.classList.add("fh");h.setAttribute("role","button");h.setAttribute("tabindex","0");
+  const k=foldKey(c),open=k in st?st[k]:(c.closest("#v2")?false:FOLD_OPEN.some(x=>k.startsWith(x)));c.classList.toggle("fold",!open);h.setAttribute("aria-expanded",String(open));
+  const tg=e=>{if(e.target.closest("button,a,input,select,label"))return;const nowOpen=!c.classList.toggle("fold");h.setAttribute("aria-expanded",String(nowOpen));
+   let s2={};try{s2=JSON.parse(localStorage.getItem(FOLD_KEY)||"{}")||{};}catch(e){}s2[k]=nowOpen;try{localStorage.setItem(FOLD_KEY,JSON.stringify(s2));}catch(e){}
+   if(nowOpen)requestAnimationFrame(()=>{try{const sec=c.closest("section").id;if(sec==="v3")btShow();else if(sec==="v4"||sec==="v5"){if(R)taRender();mkShow();}else if(R)render();}catch(e){}});};
+  h.addEventListener("click",tg);h.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();tg(e);}});});}
 function tab(n){for(const k of [1,2,3,4,5,6]){$("v"+k).classList.toggle("hide",!(n===k||(n===4&&k===5)));const b=$("t"+k);if(b)b.classList.toggle("on",n===k);}if(n===3)btShow();if(n===4){if(R)taRender();else $("go").click();mkShow();}}
-$("t1").onclick=()=>tab(1);$("t2").onclick=()=>tab(2);$("t3").onclick=()=>tab(3);$("t4").onclick=()=>tab(4);$("t6").onclick=()=>tab(6);
+foldInit();$("t1").onclick=()=>tab(1);$("t2").onclick=()=>tab(2);$("t3").onclick=()=>tab(3);$("t4").onclick=()=>tab(4);$("t6").onclick=()=>tab(6);
 
 /* ---------- 設定 ---------- */
 const GROUPS=[
@@ -495,6 +507,7 @@ function buildForm(){
   }
   $("sform").append(el("div",{class:"card"},el("h2",{text:g}),row));
  }
+ foldInit($("sform"));
 }
 function fillForm(s){
  for(const [k] of E.FACTORS){$("en_"+k).checked=!!s.enabled[k];$("w_"+k).value=s.weights[k];}
@@ -1056,7 +1069,7 @@ function renderSpotInfo(){
  $("sinfo_n").textContent="證交所資料，收盤後公布；基差以期貨實際成交價計算。只供參考，不加入評分。"+((SPI.warn&&SPI.warn.length)?"　"+SPI.warn.slice(0,2).join("；"):"");
 }
 function drawCharts(){drawKline();renderSpotInfo();spotInfoFetch();}
-new ResizeObserver(()=>drawCharts()).observe($("kfig"));
+new ResizeObserver(()=>drawCharts()).observe($("kfig"));$("sdet").addEventListener("toggle",()=>{if($("sdet").open)drawCharts();});
 function renderQuote(){
  const q=Q&&Q.quote,spot=Q&&Q.spot;if(!q)return;setTimeout(drawCharts,0);
  const c=q.ref?q.price-q.ref:0,k=cls(c);
