@@ -6,6 +6,9 @@
   "main": "worker.js",
   "compatibility_date": "2026-11-28",
   "workers_dev": true,
+  // worker.js 已是組好的單一檔案，直接上傳、不再打包：打包會插入 __name() 輔助函式，
+  // 讓 /core.js（把模組原始碼送到瀏覽器）在手機上出錯。
+  "no_bundle": true,
   "kv_namespaces": [{ "binding": "ALERTS", "id": "613ad4b32fcb449c9f7add83fa19f321" }],
   "triggers": { "crons": ["* * * * *"] },
   "observability": { "enabled": true }
