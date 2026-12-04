@@ -173,3 +173,19 @@ test("報價核對：允許使用與已核對分開；時間、合約、時段�
   assert.equal(E.quoteCheck(null, { settings: s, now }).present, false);
   const R = AT(base(), S0()); assert.match(R.quality.dataKinds.calendar, /推估/); assert.ok(["正式（已收盤）", "盤中暫時（未收盤）"].includes(R.quality.dataKinds.daily));
 });
+
+// ---------- P1-8 加碼風險 ----------
+test("加碼檢查：停損不放寬、跳空、保證金、風險 %、單筆最大虧損任一不符就取消", () => {
+  const base0 = { lots: 1, avg: 20000, stop: 19800, addLots: 1, px: 20300, mult: 10, slip: 1, commission: 20, taxRate: 0.00002 };
+  const ok = BT.addOnCheck({ ...base0, newStop: 20100 });
+  assert.equal(ok.ok, true); assert.equal(ok.totalLots, 2); assert.equal(ok.newAvg, 20150); assert.equal(ok.stop, 20100);
+  const wid = BT.addOnCheck({ ...base0, newStop: 19500 }); assert.equal(wid.stop, 19800, "停損不放寬"); assert.match(wid.notes.join(), /不放寬/);
+  const gap = BT.addOnCheck({ ...base0, px: 20050, newStop: 20100 }); assert.equal(gap.ok, false); assert.match(gap.fails.join(), /跳空/);
+  const ml = BT.addOnCheck({ ...base0, newStop: 19800, maxLossNT: 5000 }); assert.equal(ml.ok, false); assert.match(ml.fails.join(), /單筆最大虧損/);
+  const rp = BT.addOnCheck({ ...base0, newStop: 19800, equity: 100000, riskPct: 2 }); assert.equal(rp.ok, false); assert.match(rp.fails.join(), /權益的 2%/);
+  const mg = BT.addOnCheck({ ...base0, newStop: 20100, equity: 30000, marginPerLot: 17000 }); assert.equal(mg.ok, false); assert.match(mg.fails.join(), /保證金/);
+  const ns = BT.addOnCheck({ ...base0, stop: null, newStop: null }); assert.equal(ns.ok, false);
+  assert.equal(BT.addOnCheck({ ...base0, addLots: 0 }).ok, false); assert.equal(BT.addOnCheck({ ...base0, px: NaN }).ok, false);
+  // 整筆風險以加碼後總口數重算：均價 20150、停損 20100 → 50 點 × 10 × 2 口 ＋ 成本
+  assert.ok(ok.riskNT >= 1000 && ok.riskNT < 1200, String(ok.riskNT));
+});

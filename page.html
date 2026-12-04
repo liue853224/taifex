@@ -773,7 +773,12 @@ function psForm(mode,arg){
    if(psSave(r.store,mode==="new"?"已建立持倉":"已修改持倉",mode==="new"?"建立持倉":"修改持倉")){f.innerHTML="";rerun();}};
  }else if(mode==="add"||mode==="reduce"||mode==="close"){
   row(psField(mode==="add"?"加碼口數":"減少口數","f_q","number",mode==="close"?p.lots:1,{inputmode:"numeric",min:"1",...(mode==="close"?{readonly:"readonly"}:{})}),psField("成交價","f_px","number",R?R.price:"",{inputmode:"decimal",step:"any"}),psField("成交時間（台北）","f_t","datetime-local",nowLocal()));
-  if(mode==="add")f.append(el("p",{class:"note warn",text:"加碼後均價依口數加權重算；停損不會自動調整（規則尚未確定），保存後會提醒你確認。"}));
+  if(mode==="add"){f.append(el("p",{class:"note",text:"加碼後均價依口數加權重算；停損不會自動調整，也絕不放寬。"}));
+   // 加碼風險預覽（與回測共用 Backtest.addOnCheck）：只提醒，不會阻止你記錄已經成交的加碼
+   const pv=el("p",{class:"note"});f.append(pv);const upd=()=>{const q=Math.round(nz($("f_q").value)||0),px=nz($("f_px").value);pv.textContent="";if(!q||px==null||p.side!=="long")return;
+    const c=Backtest.addOnCheck({lots:p.lots,avg:p.avg,stop:(p.stop||{}).current??(p.stop||{}).initial,addLots:q,px,mult:Positions.PRODUCTS[p.product],slip:(S.costs||{}).slipPts,commission:(S.costs||{}).commission,taxRate:(S.costs||{}).taxRate,maxLossNT:S.risk&&S.risk.maxLossNT});
+    pv.className="note"+(c.ok?"":" warn");pv.textContent=c.totalLots?`加碼後 ${c.totalLots} 口、均價 ${fmt(c.newAvg)}、停損 ${c.stop==null?"未設定":fmt(c.stop)}；整筆停損損失約 ${c.riskNT==null?"—":fmt(c.riskNT)+" 元"}。${c.ok?"":"不符合加碼規則："+c.fails.join("；")+"（若已實際成交仍可記錄）"}${c.notes.length?c.notes.join("；"):""}`:c.fails.join("；");
+    ok.textContent=c.ok?"確認：我已實際加碼成交":"仍要記錄：我已實際加碼成交";};["f_q","f_px"].forEach(id=>$(id).addEventListener("input",upd));setTimeout(upd);}
   ok.textContent=mode==="add"?"確認：我已實際加碼成交":mode==="close"?"確認：我已實際平倉":"確認：我已實際減碼成交";if(mode==="close")ok.className="btn btnd";
   // 減碼／平倉：即時顯示這次會實現的損益，避免按錯
   if(mode!=="add"){const pv=el("p",{class:"note"});f.append(pv);const upd=()=>{const q=Math.round(nz($("f_q").value)||0),px=nz($("f_px").value);if(!q||px==null){pv.textContent="";return;}const pts=(px-p.avg)*(p.side==="long"?1:-1),nt=Math.round(pts*Positions.PRODUCTS[p.product]*q);

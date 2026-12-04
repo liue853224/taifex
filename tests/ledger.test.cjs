@@ -46,3 +46,21 @@ test("加碼＋減碼＋轉倉混合：帳本、成本與資金變化一致；�
   assert.equal(r2.trades.length, 1); assert.equal(r2.ledger.diff, 0); assert.equal(r2.trades[0].net, r2.metrics.netPnL);
   assert.equal(sum(r2.trades[0].fills.map(f => f.cost)), r2.trades[0].cost);
 });
+
+test("v4.3 回測加碼與即時共用 addOnCheck：單筆最大虧損或保證金不足就整筆取消加碼，停損不放寬", () => {
+  const P = [...flat(5, 100, "202601"), [100, 121, 99, 120, "202601"], ...flat(30, 130, "202601")];
+  const ctx = mk(P, { atr: 10 }), SC = P.map(() => 30); for (let i = 0; i < 4; i++) SC[i] = 0;
+  const ADDBRK = P.map((_, i) => i === 6), SUPLO = P.map(() => 90), sc = { reduce: false, add: true, ADDBRK, SUPLO, profitATR: 1, bufATR: 0.5 };
+  const okR = BT.simulate(ctx, [], SC, { ...base, lots: 2, noForceClose: true, scale: sc });
+  assert.ok(okR.openPosition.fills.some(f => f.type === "add"));
+  const s0 = okR.openPosition;
+  // 單筆最大虧損很小 → 取消，不會改成較少口數
+  const r1 = BT.simulate(ctx, [], SC, { ...base, lots: 2, noForceClose: true, maxLossNT: 50, scale: sc });
+  // maxLossNT 也會限制進場口數；只檢查加碼被取消且有原因
+  const log1 = (r1.stats.scaleLog || []).filter(x => /加碼/.test(x.type));
+  if (r1.openPosition) { assert.ok(!r1.openPosition.fills.some(f => f.type === "add")); assert.ok(log1.some(x => x.type === "加碼取消")); }
+  // 保證金：2 口夠、4 口不夠 → 取消加碼
+  const r2 = BT.simulate(ctx, [], SC, { ...base, lots: 2, capital: 50000, marginPerLot: 17000, noForceClose: true, scale: sc });
+  assert.ok(!r2.openPosition.fills.some(f => f.type === "add")); assert.match(r2.stats.scaleLog.find(x => x.type === "加碼取消").why, /保證金/);
+  assert.ok(s0.lots >= 2);
+});
