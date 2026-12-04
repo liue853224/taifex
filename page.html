@@ -1489,7 +1489,12 @@ function renderStrategies(){
  kv(t,"驗證狀態",g.validation,g.basis==="live"?"warn":"");box.append(t);
  sec("② 你的實際持倉");t=el("table",{class:"zt"});
  if(R.position&&R.position.side==="long"&&g.actualStop){const ps=g.actualStop;kv(t,"多單",`均價 ${fmt(R.position.avg)}，${R.position.lots} 口${ps.entryDate?`，${ps.entryDate} 進場`:""}`);kv(t,"停損",ps.current==null?"無法計算："+ps.atrSource:`${fmt(ps.current)}（${ps.atrSource}）`,ps.current==null?"warn":"");
-  const cp=g.crossPosition;if(cp)kv(t,"負轉正出場線",cp.missing?"缺進場評分，改用一般出場門檻":cp.reached?`已回到 ${g.exit} 以上，改用一般出場門檻`:`評分跌破 ${fmt(cp.line,1)} 出場（${cp.known?`進場後收盤評分還沒回到 ${g.exit}`:`進場後還沒有收盤評分，回到 ${g.exit} 以上後改用一般門檻`}）`,cp.missing?"warn":"");}
+  const cp=g.crossPosition;if(cp)kv(t,"負轉正出場線",cp.missing?"缺進場評分，改用一般出場門檻":cp.reached?`已回到 ${g.exit} 以上，改用一般出場門檻`:`評分跌破 ${fmt(cp.line,1)} 出場（${cp.known?`進場後收盤評分還沒回到 ${g.exit}`:`進場後還沒有收盤評分，回到 ${g.exit} 以上後改用一般門檻`}）`,cp.missing?"warn":"");
+  // 只提醒：浮盈與上方壓力（不是停利訊號，出場仍依評分）
+  {const A=g.atr,pnl=R.position.pnlPts,px=R.position.avg+pnl,nv=nearestValid(),av=R.levels&&R.levels.zones&&R.levels.zones.available,ax=v=>A?`，約 ${fmt(v/A,1)}×ATR`:"";
+   kv(t,"目前浮盈（提醒）",pnl==null?"—":`${sgn(pnl)}${fmt(pnl)} 點${ax(pnl)}${A?`（ATR ${fmt(A,0)}）`:""}`,cls(pnl));
+   kv(t,"上方有效壓力（提醒）",nv.cur?`現價在 ${zTxt(nv.cur)} 區內`:nv.res?`${zTxt(nv.res)}，距離 ${fmt(nv.res.lo-px)} 點${ax(nv.res.lo-px)}`:av?"上方沒有有效壓力區":"未知",nv.cur?"warn":nv.res?"up":"");
+   t.append(el("tr",{},el("td",{colspan:"2",class:"note",text:"以上兩行只是提醒，不是停利訊號；回測顯示固定停利沒有改善，出場仍依評分。"})));}}
  else kv(t,"狀態",R.position?"空單（評分策略只做多，見「我的部位」）":"沒有填寫：視為空手。只有「我的部位」填寫的才是你的實際持倉。");box.append(t);
  sec("③ 策略假設持倉（只供參考）");t=el("table",{class:"zt"});const h=g.hypothetical;
  if(!h)kv(t,"狀態","資料不足，無法回放");
