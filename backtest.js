@@ -199,7 +199,7 @@ const Backtest = (() => {
       // 2b. 加碼／減碼 → 今日開盤（前一日收盤的訊號）
       if (pos && pendScale) {
         const g = pendScale; pendScale = null;
-        if (g.type === "reduce" && pos.lots >= 2) {
+        if (g.type === "reduce" && pos.lots >= 2) { if (g.tp) pos.tpDone = true;
           const n = Math.floor(pos.lots / 2), px = b.o - cfg.slip, pts = px - pos.entryPx, rf = fees(i, px, n), cost = rf.commission + rf.tax;
           cash += pts * mult * n - cost; pos.realized = (pos.realized || 0) + pts * mult * n - cost; pos.grossR = (pos.grossR || 0) + pts * mult * n; pos.cost += cost;
           pos.lots -= n; pos.reduced = (pos.reduced || 0) + 1; pos.reducedLots = (pos.reducedLots || 0) + n; led("reduce", i, n, px, cost, pts * mult * n, { base: b.o, slipNT: slipOf(n), ...rf });
@@ -254,7 +254,7 @@ const Backtest = (() => {
       // 5. 收盤判斷
       if (pos) {
         const X = cfg.exits, hold = i - pos.entryIdx + 1;
-        if (X.trailATR > 0 && pos.stop != null) { const ns = trailStop(pos.stop, C[i], ctx.atr[i], X.trailATR); if (ns > pos.stop) { pos.stop = ns; pos.trailed = true; } }
+        if (X.trailATR > 0 && pos.stop != null && !(X.trailMask && !X.trailMask[i])) { /* trailMask（研究用）：只在指定日子移動停損 */ const ns = trailStop(pos.stop, C[i], ctx.atr[i], X.trailATR); if (ns > pos.stop) { pos.stop = ns; pos.trailed = true; } }
         if (X.sarStop && ctx.X && ctx.X.sar.dir[i] === 1 && isNum(ctx.X.sar.sar[i]) && pos.stop != null && ctx.X.sar.sar[i] > pos.stop && ctx.X.sar.sar[i] < C[i]) { pos.stop = ctx.X.sar.sar[i]; pos.trailed = true; }   // SAR 只收緊停損
         let why = null;
         if (X.maExit > 0 && ctx.mas[X.maExit] && isNum(ctx.mas[X.maExit][i]) && C[i] < ctx.mas[X.maExit][i]) why = `收盤跌破 MA${X.maExit}`;
@@ -270,7 +270,9 @@ const Backtest = (() => {
         else if (why) pendExit = why;
         else if (SR && cfg.mode === "score" && isNum(SC[i]) && i < i1) {
           const drop = isNum(SC[i - 1]) ? SC[i - 1] - SC[i] : 0;
-          if (SR.reduce && pos.lots >= 2 && ((SC[i] >= cfg.scoreExitThr && SC[i] < cfg.scoreEntry) || drop >= (SR.dropPts ?? 20)))
+          const tpHit = SR.tpATR > 0 && !pos.tpDone && pos.lots >= 2 && isNum(ctx.atr[i]) && C[i] - pos.entryPx >= SR.tpATR * ctx.atr[i];   // 研究用：浮盈達 N×ATR 先減碼一半（一次）
+          if (tpHit) pendScale = { type: "reduce", tp: true, signalIdx: i, why: `浮盈 ≥ ${SR.tpATR}×ATR，先減碼一半` };
+          else if (SR.reduce && pos.lots >= 2 && ((SC[i] >= cfg.scoreExitThr && SC[i] < cfg.scoreEntry) || drop >= (SR.dropPts ?? 20)))
             pendScale = { type: "reduce", signalIdx: i, why: drop >= (SR.dropPts ?? 20) ? `評分單日下跌 ${r2(drop)}` : `評分 ${SC[i]} 介於 ${cfg.scoreExitThr}～${cfg.scoreEntry}` };
           else if (SR.add && !pos.added && SC[i] >= cfg.scoreEntry && SR.ADDBRK && SR.ADDBRK[i] && isNum(ctx.atr[i]) && C[i] - pos.entryPx >= (SR.profitATR ?? 1) * ctx.atr[i])
             pendScale = { type: "add", signalIdx: i, why: `浮盈 ≥ ${SR.profitATR ?? 1}×ATR、評分 ${SC[i]}、收盤突破有效壓力區` };
