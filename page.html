@@ -741,6 +741,10 @@ function psForm(mode,arg){
   row(sel("f_sm",[["atr","ATR 停損（成交價 − 倍數 × ATR）"],["manual","手動輸入"],["none","不設停損"]],(v.stop||{}).method||"none"),psField("採用的 ATR（進場時）","f_atr","number",(v.stop||{}).atr,{inputmode:"decimal",step:"any"}),psField("ATR 倍數","f_mult","number",(v.stop||{}).atrMult,{inputmode:"decimal",step:"any"}));
   const adv=R&&R.advice,g0=R&&R.scoreStrategy,defRule=p?(p.entryRule||"manual"):adv&&adv.action==="long"?(adv.rule==="cross"?"cross":"score"):"manual";
   row(sel("f_rule",[["score","評分達標（≥ 進場門檻）"],["cross","評分負轉正"],["manual","自行判斷"]],defRule),psField("進場依據的評分（負轉正必填）","f_esc","number",p?p.entryScore:(g0&&defRule==="cross"?g0.decisionScore:""),{inputmode:"decimal",step:"any"}));
+  {const ib=el("button",{class:"btn2",type:"button",text:"依進場時間自動判斷進場依據"}),io=el("p",{class:"note"});
+   ib.onclick=()=>{const r=entryInfer(toISO($("f_time").value),nz($("f_avg").value),$("f_side").value);io.textContent=r.text;io.className="note"+(r.ok?"":" warn");
+    if(r.ok){$("f_rule").value=r.rule;$("f_esc").value=r.score==null?"":String(r.score);}};
+   f.append(el("div",{class:"btns"},ib),io);}
   f.append(el("p",{class:"note",text:"進場依據影響出場建議：選「評分負轉正」時，評分回到出場門檻以前，用「進場評分 − 容忍」當出場線；其他選項用一般出場門檻。"}));
   row(psField("初始停損（手動或自動計算）","f_init","number",(v.stop||{}).initial,{inputmode:"decimal",step:"any"}),...(mode==="edit"?[psField("目前停損","f_cur","number",(v.stop||{}).current,{inputmode:"decimal",step:"any"}),psField("目前停損生效時間（台北；改了停損價格又沒填時以現在計）","f_since","datetime-local",(v.stop||{}).currentSince?new Date(Date.parse(v.stop.currentSince)+8*3600e3).toISOString().slice(0,16):"")]:[]));
   f.append(el("p",{class:"note",text:`ATR 預設帶入目前畫面的 ATR（${atrNow?fmt(atrNow,1):"—"}）；請改成你進場當時採用的數值。選 ATR 停損時，初始停損空白會自動計算為：成交價 − 倍數 × ATR（空單為加）。`}));
@@ -1392,6 +1396,24 @@ function renderRR(){
 
 /* ---------- 多空評分歷史走勢 ---------- */
 let HS=null,HRANGE=60,HSEL=null;
+/** 依進場時間判斷進場依據：找進場前最後一根已收盤（13:45）的 K 棒，用它的收盤評分對照規則；只填表單，不會自動保存 */
+function entryInfer(iso,price,side){
+ const H0=histPoints();if(!H0||!R||!R._ctx)return {ok:false,text:"評分歷史還沒準備好，請稍後再試"};
+ const t=Date.parse(iso);if(!isFinite(t))return {ok:false,text:"請先填進場時間"};
+ if(side!=="long")return {ok:false,text:"評分策略只做多，空單無法對照進場規則"};
+ const ctx=R._ctx,pts=H0.pts.filter(p=>!p.provisional),SS=S.scoreStrategy,closeT=d=>Date.parse(d+"T13:45:00+08:00");
+ let k=-1;for(let j=0;j<pts.length;j++)if(closeT(pts[j].d)<=t)k=j;else break;
+ if(k<0)return {ok:false,text:"進場時間早於評分歷史的起點，無法判斷"};
+ const p=pts[k],q=k>0?pts[k-1]:null,act=i=>ctx.bars[i]&&ctx.bars[i].o!=null?ctx.bars[i].o-(ctx.AD?ctx.AD[i]||0:0):null;
+ const hitAt=j=>{const a=pts[j],b=j>0?pts[j-1]:null;if(a.score>=SS.entry)return "score";if(SS.cross&&b&&b.score<0&&a.score>0)return "cross";return null;};
+ const RN={score:`評分達標（收盤 ${sgn(p.score)}${fmt(p.score,1)} ≥ 進場門檻 ${SS.entry}）`,cross:`評分負轉正（前一日 ${q?fmt(q.score,1):"—"} → ${sgn(p.score)}${fmt(p.score,1)}）`};
+ const rule=hitAt(k),base=`決策用 K：${p.d} 收盤（進場前最後一根已收盤的 K）`;
+ if(rule){const o=act(p.i+1),gap=o!=null&&price!=null?price-o:null;
+  return {ok:true,rule,score:Math.round(p.score*100)/100,text:`${base}；判斷為「${RN[rule]}」，進場評分 ${fmt(p.score,1)}。${o!=null?`規則成交價（隔一根開盤）${fmt(o)}${gap!=null?`，你的成交價${gap<=0?"好":"差"} ${fmt(Math.abs(gap))} 點`:""}。`:""}請確認後再按儲存。`};}
+ let nx=null;for(let j=k+1;j<pts.length;j++){const h=hitAt(j);if(h){nx={j,h};break;}}
+ const nTxt=nx?(()=>{const a=pts[nx.j],o=act(a.i+1),same=a.d===p.d;return `之後第一個規則訊號：${a.d} 收盤${nx.h==="score"?"評分達標":"負轉正"}（${sgn(a.score)}${fmt(a.score,1)}）${o!=null?`，規則成交價 ${fmt(o)}${price!=null?`，你的成交價${price-o<=0?"好":"差"} ${fmt(Math.abs(price-o))} 點`:""}`:""}`;})():"之後還沒有出現規則訊號";
+ return {ok:true,rule:"manual",score:Math.round(p.score*100)/100,text:`${base}；收盤評分 ${sgn(p.score)}${fmt(p.score,1)}${q?`（前一日 ${fmt(q.score,1)}）`:""}，不符合進場規則 → 判斷為「自行判斷（規則外）」。${nTxt}。評分依目前參數重算；請確認後再按儲存。`};
+}
 function histPoints(){
  if(!R||!R._ctx)return null;const ctx=R._ctx,key=R.meta.paramsVersion+"|"+ctx.n+"|"+ctx.last+"|"+ctx.bars[ctx.last].d+"|"+(R.scoreHistory.points.at(-1)||{}).score;
  if(HS&&HS.key===key)return HS;
