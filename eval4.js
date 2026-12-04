@@ -216,50 +216,82 @@ const Eval4 = (() => {
   /** v4.3 三種情境劇本（回測／突破／反轉）：觸發、失效、進場區、停損、目標、淨風報比、狀態。
    *  只用第 i 根（含）以前的資料；不加進總分，也不改變交易建議。狀態：已觸發／接近／未觸發／已失效／資料不足 */
   function scenarios(ctx, i, TS, s, o = {}) {
+    /* v4.3.1：每個劇本分開輸出「型態」與「交易資格」。型態成立 ≠ 正式買進。
+     *  status（型態）：已觸發／接近／未觸發／已失效／資料不足；pattern：細分型態；eligible：{ ok, blocks }（停損依據、淨風報比、資料條件）
+     *  只用第 i 根（含）以前的資料；不加進評分、不改變交易建議。 */
     const C = ctx.C, A = ctx.atr[i], bars = ctx.bars, P = isNum(o.P) ? o.P : C[i], BT = BTget();
     if (!isNum(A) || !(A > 0) || !isNum(P)) return { available: false, why: "缺 ATR 或價格", list: [] };
-    const cs = s.costs || {}, mult = { TXF: 200, MXF: 50, TMF: 10 }[s.product] || 10, bufK = s.atr.stopMult, adj = bars[i].adj || 0;
+    const cs = s.costs || {}, mult = { TXF: 200, MXF: 50, TMF: 10 }[s.product] || 10, bufK = s.atr.stopMult, adj = bars[i].adj || 0, rrMin = s.rr ? s.rr.min : 2;
+    const live = !!(o.live ?? bars[i].partial), dataBlocks = (o.dataBlocks || []).filter(Boolean);
     const lv = cfgOf(s).levelSource === "zones" ? levelsForZones(ctx, i, P, s, o.zones) : levelsFor(ctx, i, P);
-    const core = (sup, res) => BT ? BT.planCore({ side: 1, entry: P, support: sup, resistance: res, atr: A, bufATR: bufK, costs: cs, mult }) : null;
+    const core = (sup, res, entry) => BT ? BT.planCore({ side: 1, entry: isNum(entry) ? entry : P, support: sup, resistance: res, atr: A, bufATR: bufK, costs: cs, mult }) : null;
     const px = v => (isNum(v) ? Math.round(v - adj) : null), out = [];
-    const pk = (name, st, trig, inval, zone, pc, extra = {}) => out.push({ name, status: st, trigger: trig, invalidation: inval, entryZone: zone,
+    // 交易資格（與型態分開）：型態已觸發、停損有結構依據（不是 ATR 備援）、淨風報比過門檻（順勢模式看停損距離）、資料條件合格
+    const elig = (st, pc, extra = []) => { const b = [...extra];
+      if (st !== "已觸發") b.push(`型態${st}`);
+      if (!pc || !pc.ok) b.push("沒有有效停損依據"); else if (pc.stopSource !== "level") b.push("停損只有 ATR 推估，沒有結構依據");
+      if (pc && pc.ok && BT && !BT.rrGate(pc, rrMin)) b.push(pc.targetSource === "trend" ? `停損距離 ${pc.stopATR}×ATR 太遠` : pc.targetSource === "near" ? "上方壓力太近" : `淨風報比 ${pc.rrNet == null ? "—" : r2(pc.rrNet)} 未達 ${rrMin}`);
+      b.push(...dataBlocks); return { ok: b.length === 0, blocks: b }; };
+    const pk = (name, st, pattern, trig, inval, zone, pc, extra = {}, eb = []) => out.push({ name, status: st, pattern, triggered: st === "已觸發", trigger: trig, invalidation: inval, entryZone: zone,
       stop: pc && pc.ok ? px(pc.stop) : null, target: pc && pc.target != null ? px(pc.target) : null, targetSource: pc ? pc.targetSource : null, stopSource: pc ? pc.stopSource : null,
-      rrNet: pc ? pc.rrNet : null, stopATR: pc ? pc.stopATR : null, ...extra });
-    // 1. 回測：價格回到有效支撐區，守住後再上
+      rrNet: pc ? pc.rrNet : null, stopATR: pc ? pc.stopATR : null, eligible: st === "資料不足" ? { ok: false, blocks: ["資料不足"] } : elig(st, pc, eb), ...extra });
+    // 1. 回測：正常回測／跌破後站回／支撐失效／支撐重新建立
     if (lv.S) {
-      const lo = lv.S.p, hi = lv.S.hi ?? lv.S.p, inv = lo - bufK * A;
-      let touched = false; for (let j = i; j > i - 3 && j > 0; j--) if (bars[j].l <= hi + 0.25 * A) touched = true;
-      const st = C[i] < inv ? "已失效" : touched && C[i] >= lo ? "已觸發" : P - hi <= A ? "接近" : "未觸發";
-      pk("回測", st, `低點回到支撐區 ${px(lo)}～${px(hi)} 附近，收盤守在 ${px(lo)} 之上`, `收盤跌破 ${px(inv)}（支撐下緣 − ${bufK}×ATR）`, [px(lo), px(hi + 0.25 * A)], core(lo, lv.R ? lv.R.p : null));
-    } else pk("回測", "資料不足", "下方沒有有效支撐，無法定義回測", "—", null, null);
-    // 2. 突破：收盤站上有效壓力且量能放大，跌回壓力下緣即失效
+      const lo = lv.S.p, hi = lv.S.hi ?? lv.S.p, inv = lo - bufK * A, k0 = Math.max(1, i - 2);
+      let touched = false, closedBelow = false, pierced = false;
+      for (let j = k0; j <= i; j++) { if (bars[j].l <= hi + 0.25 * A) touched = true; if (C[j] < lo) closedBelow = true; if (bars[j].l < inv) pierced = true; }
+      const rb = lv.brokenSup && C[i] > lv.brokenSup.p && C[i - 1] > lv.brokenSup.p && Math.abs(lv.brokenSup.p - lo) <= A;   // 之前跌破的支撐、連 2 日收回
+      let st, pattern;
+      if (C[i] < inv) { st = "已失效"; pattern = "支撐失效"; }
+      else if (C[i] < lo) { st = "接近"; pattern = "跌破支撐區（未達失效線）"; }
+      else if (rb) { st = "已觸發"; pattern = "支撐重新建立"; }
+      else if (touched && (closedBelow || pierced)) { st = "已觸發"; pattern = "跌破後站回"; }
+      else if (touched) { st = "已觸發"; pattern = "正常回測"; }
+      else { st = P - hi <= A ? "接近" : "未觸發"; pattern = "尚未回到支撐區"; }
+      pk("回測", st, pattern, `近 3 日低點回到支撐區 ${px(lo)}～${px(hi)}，收盤都守在 ${px(lo)} 之上，低點未破 ${px(inv)}`, `收盤跌破 ${px(inv)}（支撐下緣 − ${bufK}×ATR）`,
+        [px(lo), px(hi + 0.25 * A)], core(lo, lv.R ? lv.R.p : null), { live }, pattern === "跌破後站回" ? ["跌破後站回：假跌破或真跌破未定，請等收盤再確認"].filter(() => live) : []);
+    } else if (lv.R && [1, 2, 3].some(k => isNum(C[i - k]) && C[i - k] >= lv.R.p)) {   // 剛跌破的支撐（現在位於現價上方）：不能當成回測
+      const lo = lv.R.p, hi = lv.R.hi ?? lv.R.p, inv = lo - bufK * A, st = C[i] < inv ? "已失效" : "接近";
+      pk("回測", st, st === "已失效" ? "支撐失效" : "跌破支撐區（未達失效線）", `收盤站回支撐區 ${px(lo)}～${px(hi)} 之上`, `收盤跌破 ${px(inv)}（支撐下緣 − ${bufK}×ATR）`, [px(lo), px(hi + 0.25 * A)], null, { live }, ["支撐已被跌破"]);
+    } else pk("回測", "資料不足", "沒有有效支撐", "下方沒有有效支撐，無法定義回測", "—", null, null);
+    // 2. 突破：收盤站上有效壓力區上緣且量能確認；過去的突破紀錄要「目前仍站上」才算
     {
       const br = lv.brokenRes, R0 = br || lv.R;
       if (R0) {
-        const lvl = R0.p, top = R0.hi ?? R0.p, va = ctx.volAvg && ctx.volAvg[i], v = bars[i].v, volOk = isNum(va) && isNum(v) ? v >= va : null;
-        const st = br ? (C[i] < lvl ? "已失效" : volOk === false ? "接近" : "已觸發") : top - P <= 0.5 * A ? "接近" : "未觸發";
+        const lvl = R0.p, top = R0.hi ?? R0.p, va = ctx.volAvg && ctx.volAvg[i], v = bars[i].v, volOk = isNum(va) && isNum(v) && va > 0 ? v >= va : null;
+        let st, pattern;
+        if (br && C[i] < lvl) { st = "已失效"; pattern = "突破後跌回"; }
+        else if (C[i] > top) {
+          if (volOk === null) { st = "接近"; pattern = "站上壓力，量能資料不足"; }
+          else if (!volOk) { st = "接近"; pattern = "站上壓力，量能未放大"; }
+          else if (live) { st = "接近"; pattern = "盤中暫時突破（收盤才確認）"; }
+          else { st = "已觸發"; pattern = "收盤確認突破"; }
+        } else if (br) { st = "接近"; pattern = "回到壓力區內"; }
+        else { st = top - P <= 0.5 * A ? "接近" : "未觸發"; pattern = "尚未突破"; }
         const nextRes = br ? lv.R : (lv.R2 || null);
-        pk("突破", st, `收盤站上壓力${top !== lvl ? "區上緣" : ""} ${px(top)}${volOk == null ? "（量能資料不足）" : "，成交量 ≥ 20 日均量"}`, `突破後收盤跌回 ${px(lvl)} 以下`, [px(top), px(top + 0.5 * A)],
-          BT ? BT.planCore({ side: 1, entry: Math.max(P, top), support: lvl, resistance: nextRes ? nextRes.p : null, atr: A, bufATR: bufK, costs: cs, mult }) : null, { volumeConfirmed: volOk });
-      } else pk("突破", "資料不足", "上方沒有可用的壓力", "—", null, null);
+        pk("突破", st, pattern, `收盤站上壓力${top !== lvl ? "區上緣" : ""} ${px(top)}，且成交量 ≥ 20 日均量`, `收盤跌回 ${px(lvl)} 以下`, [px(top), px(top + 0.5 * A)],
+          core(lvl, nextRes ? nextRes.p : null, Math.max(P, top)), { volumeConfirmed: volOk, live });
+      } else pk("突破", "資料不足", "沒有可用壓力", "上方沒有可用的壓力", "—", null, null);
     }
-    // 3. 反轉：MACD 改善、扣抵有利、量價配合、結構轉強，至少 3 項，且評分從負分區回升
+    // 3. 反轉：MACD 改善、扣抵有利、量價配合、結構轉強，至少 3 項，且評分從負分區回升；沒有已確認波段低點 → 沒有停損依據，不可執行
     {
-      const osc = ctx.osc || [], ma = ctx.mas && ctx.mas[20], items = [
+      const osc = ctx.osc || [], items = [
         { name: "MACD 柱狀體連 2 日改善", ok: isNum(osc[i]) && isNum(osc[i - 1]) && isNum(osc[i - 2]) ? osc[i] > osc[i - 1] && osc[i - 1] > osc[i - 2] : null },
-        { name: "MA20 扣抵值低於現價（均線易上彎）", ok: isNum(C[i - 19]) && i >= 20 ? C[i - 19] < P : null },
+        { name: "MA20 扣抵值低於現價（均線易上彎）", ok: i >= 20 && isNum(C[i - 19]) ? C[i - 19] < P : null },
         { name: "上漲日量能 ≥ 20 日均量", ok: isNum(bars[i].v) && ctx.volAvg && isNum(ctx.volAvg[i]) ? C[i] > C[i - 1] && bars[i].v >= ctx.volAvg[i] : null },
         { name: "高低點結構轉強（最近低點墊高）", ok: (() => { const ls = ctx.piv.ls.filter(p => p.confirmAt <= i).slice(-2); return ls.length < 2 ? null : ls[1].p > ls[0].p; })() } ];
       let lo = Infinity; for (let k = 0; k <= 10; k++) if (isNum(TS[i - k])) lo = Math.min(lo, TS[i - k]);
       const n = items.filter(x => x.ok === true).length, known = items.filter(x => x.ok != null).length, fromNeg = isNum(TS[i]) && lo <= -20 && TS[i] > lo;
-      const swing = ctx.piv.ls.filter(p => p.confirmAt <= i).slice(-1)[0], inv = swing ? swing.p : null;
+      const swing = ctx.piv.ls.filter(p => p.confirmAt <= i).slice(-1)[0], inv = swing && swing.p < P ? swing.p : null;
       const st = known < 3 ? "資料不足" : isNum(inv) && C[i] < inv ? "已失效" : fromNeg && n >= 3 ? "已觸發" : fromNeg && n >= 2 ? "接近" : "未觸發";
-      pk("反轉", st, `評分由負分區（10 日低點 ${isNum(lo) && isFinite(lo) ? r1(lo) : "—"}）回升，且下列 4 項至少 3 項成立（目前 ${n}/${known}）`, inv != null ? `收盤跌破最近波段低點 ${px(inv)}` : "沒有已確認的波段低點",
-        [px(P - 0.5 * A), px(P + 0.25 * A)], core(inv, lv.R ? lv.R.p : null), { checks: items });
+      const pc = inv != null ? core(inv, lv.R ? lv.R.p : null) : null;
+      pk("反轉", st, st === "已觸發" ? "評分回升＋條件成立" : "—", `評分由負分區（10 日低點 ${isFinite(lo) ? r1(lo) : "—"}）回升，且下列 4 項至少 3 項成立（目前 ${n}/${known}）`,
+        inv != null ? `收盤跌破最近波段低點 ${px(inv)}` : "沒有已確認的波段低點", [px(P - 0.5 * A), px(P + 0.25 * A)], pc, { checks: items, live }, inv == null ? ["沒有已確認的波段低點可當停損依據"] : []);
     }
     const pri = { 已觸發: 0, 接近: 1, 未觸發: 2, 已失效: 3, 資料不足: 4 }, rel = [...out].sort((a, b) => pri[a.status] - pri[b.status])[0];
-    return { available: true, date: bars[i].d, list: out, relevant: rel && pri[rel.status] <= 1 ? rel.name : null, note: "情境劇本只描述條件，不加進評分、不改變交易建議；淨風報比扣來回成本；目標為 ATR 推估或順勢時會標示" };
+    return { available: true, date: bars[i].d, live, list: out, relevant: rel && pri[rel.status] <= 1 ? rel.name : null, note: "型態成立不等於正式買進；交易資格另外檢查停損依據、淨風報比與資料條件。不加進評分、不改變交易建議" };
   }
+
   /** v4.3 候選品質模型研究：樣本內／樣本外、消融（拿掉一項）、敏感度（各權重 ±10）。
    *  標的：訊號日之後 h 日的收盤報酬（以訊號日 ATR 標準化）。只看第 i 根以前資料算分，未來報酬只用來評估。
    *  回傳的是「分數高低與後續報酬的關係」，不是勝率，也不證明可獲利。 */
@@ -316,7 +348,7 @@ const Eval4 = (() => {
     // (1) 風報比
     let sRR = null, dRR;
     if (risk == null || risk <= 0) { missing.push("有效停損位置"); dRR = "沒有有效支撐，無法定出停損"; }
-    else if (rrMethod === "target") { const v = rrNet ?? rr; sRR = v >= 3 ? 1 : v >= 2 ? 0.75 : v >= 1.5 ? 0.5 : v >= 1 ? 0.25 : 0; dRR = `淨 1 : ${v}（未扣成本 1 : ${rr}）`; }
+    else if (rrMethod === "target") { const v = rrNet ?? rr; sRR = v >= 3 ? 1 : v >= 2 ? 0.75 : v >= 1.5 ? 0.5 : v >= 1 ? 0.25 : 0; dRR = `淨 1 : ${r2(v)}（未扣成本 1 : ${rr}）`; }
     else if (rrMethod === "trail") { const k = risk / A; sRR = k <= 1.5 ? 0.8 : k <= 2.5 ? 0.6 : k <= 3.5 ? 0.4 : 0.2; dRR = `無上方壓力，停損距離 ${r1(k)}×ATR（移動停利評估）`; }
     else { missing.push("目標價"); dRR = `${mirror ? "下方" : "上方"} 0.5×ATR 內有壓力或沒有可用目標`; if (far && Math.abs(far.p - P) < 0.5 * A) flags.nearRes = true; }
     comps.push({ key: "rr", name: "風險報酬比", w: c.wRR, score: sRR, detail: dRR });
@@ -408,10 +440,10 @@ const Eval4 = (() => {
     if (bull && !bad) {
       if (!Q || BLOCKING_MISSING.some(m => Q.missing.includes(m))) return { signal: "觀望", reasons: ["缺有效停損位置，不給正式買進"], formal: false };
       const rrOk = Q.rrMethod === "target" ? (Q.rrNet ?? Q.rr) >= s.rr.min : Q.rrMethod === "trail" ? Q.stopATR <= 3 : false;
-      if (Q.score >= c.quality.buy && rrOk) { why.push(`趨勢 ${r1(x.ts)}，${R.state}`); why.push(`${Q.type}，品質 ${Q.score}`); why.push(Q.rrMethod === "target" ? `淨風報比 1 : ${Q.rrNet ?? Q.rr}` : `停損 ${Q.stopATR}×ATR`); return { signal: "買進", reasons: why, formal: true }; }
-      if (Q.flags.nearRes || (Q.rrMethod == null && Q.missing.includes("目標價"))) return { signal: "等待突破", reasons: [`壓力 ${Q.resistance ? Q.resistance.price : "—"} 太近`, Q.rr != null ? `淨風報比 1 : ${Q.rrNet ?? Q.rr}` : "沒有可用目標"].slice(0, 3), formal: false };
+      if (Q.score >= c.quality.buy && rrOk) { why.push(`趨勢 ${r1(x.ts)}，${R.state}`); why.push(`${Q.type}，品質 ${Q.score}`); why.push(Q.rrMethod === "target" ? `淨風報比 1 : ${r2(Q.rrNet ?? Q.rr)}` : `停損 ${Q.stopATR}×ATR`); return { signal: "買進", reasons: why, formal: true }; }
+      if (Q.flags.nearRes || (Q.rrMethod == null && Q.missing.includes("目標價"))) return { signal: "等待突破", reasons: [`壓力 ${Q.resistance ? Q.resistance.price : "—"} 太近`, Q.rr != null ? `淨風報比 1 : ${r2(Q.rrNet ?? Q.rr)}` : "沒有可用目標"].slice(0, 3), formal: false };
       if (Q.flags.overheat || Q.flags.warm) return { signal: "等待回測", reasons: [`乖離第 ${Q.bias20Pct} 百分位`, `品質 ${Q.score}`], formal: false };
-      if (!rrOk) return { signal: "等待回測", reasons: [Q.rrMethod === "target" ? `淨風報比 1 : ${Q.rrNet ?? Q.rr} 不足 ${s.rr.min}` : `停損 ${Q.stopATR}×ATR 太遠`], formal: false };
+      if (!rrOk) return { signal: "等待回測", reasons: [Q.rrMethod === "target" ? `淨風報比 1 : ${r2(Q.rrNet ?? Q.rr)} 不足 ${s.rr.min}` : `停損 ${Q.stopATR}×ATR 太遠`], formal: false };
       return { signal: "等待回測", reasons: [`品質 ${Q.score} 未達 ${c.quality.buy}`], formal: false };
     }
     if (!bull && (["負分改善", "初步轉強"].includes(L.stage) || ["跌深反彈", "初步反轉"].includes(R.state) && R.dir !== -1)) return { signal: "等待反轉", reasons: [`評分 ${r1(x.ts)}（${L.stage}）`, R.state].slice(0, 3), formal: false };

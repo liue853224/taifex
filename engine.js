@@ -921,9 +921,10 @@ const Engine = (() => {
       const Zs = LVm.analyze(ctx, tc, P, s, { avwap: result.tech && result.tech.avwap ? result.tech.avwap.lines : [] });
       result.levels.zones = Zs;
       if (Zs.available) {
-        const mult = { TXF: 200, MXF: 50, TMF: 10 }[s.product] || 200, cost = LVm.roundTripCost(P, mult, LVm.COST), en = (opts.overrides || {}).entry;
+        const mult = { TXF: 200, MXF: 50, TMF: 10 }[s.product] || 200, CC = { commission: (s.costs || DEFAULTS.costs).commission, taxRate: (s.costs || DEFAULTS.costs).taxRate, slip: (s.costs || DEFAULTS.costs).slipPts, mult },
+          cost = { ...LVm.roundTripCost(P, mult, CC), ...CC }, en = (opts.overrides || {}).entry;   // v4.3.1：與交易計畫、回測同一組成本設定
         result.levels.zonePlan = { long: LVm.plan(Zs, 1, s, cost, isNum(en) ? en : null), short: LVm.plan(Zs, -1, s, cost, isNum(en) ? en : null),
-          cost: { points: r2(cost.points), nt: Math.round(cost.nt), product: s.product, note: `一口來回：手續費 ${LVm.COST.commission}×2 元、期交稅 ${LVm.COST.taxRate}×2、滑價 ${LVm.COST.slip}×2 點` }, minRR: s.rr.min };
+          cost: { points: r2(cost.points), nt: Math.round(cost.nt), product: s.product, note: `一口來回：手續費 ${CC.commission}×2 元、期交稅 ${CC.taxRate}×2、滑價 ${CC.slip}×2 點（與交易計畫相同的成本設定）` }, minRR: s.rr.min };
       }
     }
 
@@ -1016,7 +1017,7 @@ const Engine = (() => {
       const conds = [
         { name: "多空評分", pass: score != null && (side > 0 ? score >= T.bull : score <= T.bear), detail: `${r2(score)}（門檻 ${side > 0 ? "≥ " + T.bull : "≤ " + T.bear}）` },
         { name: "資料覆蓋率", pass: risk.coverageOk && !stale, detail: `${r2(coverage)}%（最低 ${s.minCoverage}%）${stale ? "，資料過期" : ""}` },
-        { name: "風險報酬比", pass: p.ok, detail: p.rr == null ? "無法計算" : `淨 1 : ${p.rrNet ?? p.rr}（最低 1 : ${s.rr.min}）${p.targetSource === "atr" ? "；目標是 ATR 推估，不是實際壓力" : ""}` },
+        { name: "風險報酬比", pass: p.ok, detail: p.rr == null ? "無法計算" : `淨 1 : ${r2(p.rrNet ?? p.rr)}（最低 1 : ${s.rr.min}）${p.targetSource === "atr" ? "；目標是 ATR 推估，不是實際壓力" : ""}` },
         { name: side > 0 ? "突破或回測確認" : "跌破或反彈受阻確認", pass: tm.confirmed, detail: tm.why },
         { name: side > 0 ? "未過熱" : "未超跌", pass: side > 0 ? !risk.hot : !risk.cold, detail: b20 == null ? "百分位資料不足" : `MA20 乖離百分位 ${b20}` },
       ];
@@ -1333,7 +1334,7 @@ const Engine = (() => {
         decision: posShort ? { signal: "空單持倉", reasons: ["策略只支援多單，不提供空單出場或新倉建議"], holding: true, side: "short", unsupported: true, formal: false }
           : posIn ? { ...hold, holding: true, side: "long" } : { ...flat, holding: false, side: null },
         volume: V4m.volumePatterns(ctx, tc), lots: { maxLossNT: maxLoss, perLotNT: perLot == null ? null : Math.round(perLot), allowed: allowLots },
-        stops: { technical: Q4.stop, atr: Q4.atrStop, structure: Q4.structureFail }, scenarios: V4m.scenarios(ctx, ib, TS, s, { P, zones: result.levels && result.levels.zones && result.levels.zones.available ? result.levels.zones : undefined }), history: H4.slice(-60).map(p => ({ d: p.d, ts: TS[p.i], reg: REG[p.i] ? REG[p.i].state : null })) };
+        stops: { technical: Q4.stop, atr: Q4.atrStop, structure: Q4.structureFail }, scenarios: V4m.scenarios(ctx, ib, TS, s, { P, live: ib === t && !!bars[t].partial, dataBlocks: elig ? elig.blocks : [], zones: result.levels && result.levels.zones && result.levels.zones.available ? result.levels.zones : undefined }), history: H4.slice(-60).map(p => ({ d: p.d, ts: TS[p.i], reg: REG[p.i] ? REG[p.i].state : null })) };
     } catch (e) { result.v4 = { error: String(e && e.message || e) }; }
 
     // 12c. 共用交易計畫（v4.1）：總覽、交易規劃與建議理由都引用這一份；單筆最大虧損不足 1 口時擋下正式買進

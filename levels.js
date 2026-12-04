@@ -166,11 +166,13 @@ const Levels = (() => {
     const risk = (entry - stop) * side, rw = t => (t == null ? null : (t - entry) * side);
     const rr = (rwd, extra = 0) => (rwd == null || risk <= 0 ? null : r2((rwd - extra) / (risk + extra)));
     const cpts = cost ? cost.points : 0;
+    // v4.3.1：淨風報比用共用 Backtest.netRR（與交易計畫、回測同一套），完整精度；沒有載入時退回點數近似
+    const nrr = T => (T == null ? null : BTp && cost && cost.mult ? BTp.netRR({ side, entry, stop, target: T, mult: cost.mult, slip: cost.slip, commission: cost.commission, taxRate: cost.taxRate }) : rr(rw(T), cpts));
     return { side, entry: r2(entry), stop: r2(stop), buffer: r2(buf), stopZone: stopZ ? { lo: stopZ.lo, hi: stopZ.hi, strength: stopZ.strength } : null,
       stopWhy: stopZ ? `${side > 0 ? "支撐" : "壓力"}區 ${stopZ.lo}～${stopZ.hi}（強度 ${stopZ.strength}）${side > 0 ? "下緣 −" : "上緣 +"} ATR 緩衝 ${r2(buf)}` : "沒有有效支撐壓力區，暫用 2×ATR",
       target1: r2(T1), target2: r2(T2), t1Why: t1 ? `${side > 0 ? "壓力" : "支撐"}區 ${t1.lo}～${t1.hi}` : t1Fallback, t1Estimated: !t1, stopSource: stopZ ? "level" : "atr", targetSource: t1 ? "level" : "atr",
       t2Why: t2 ? `${side > 0 ? "壓力" : "支撐"}區 ${t2.lo}～${t2.hi}` : "沒有第二個區間",
-      risk: r2(risk), reward1: r2(rw(T1)), reward2: r2(rw(T2)), rr1: rr(rw(T1)), rr2: rr(rw(T2)), rr1Net: rr(rw(T1), cpts), rr2Net: rr(rw(T2), cpts),
+      risk: r2(risk), reward1: r2(rw(T1)), reward2: r2(rw(T2)), rr1: rr(rw(T1)), rr2: rr(rw(T2)), rr1Net: nrr(T1), rr2Net: nrr(T2),
       costPoints: r2(cpts), lossPerLotTMF: risk > 0 ? Math.round(risk * 10 + (cost ? cost.tmfNT : 0)) : null,
       note: "第一目標＝最近的區間（即使很近也不跳過），取靠近進場價的一側（保守）；不會為了符合最低風報比而改用更遠的目標",
       tooClose: t1 && Math.abs(T1 - entry) < 0.5 * A ? `第一目標距進場價不到 0.5×ATR，空間有限` : null };

@@ -889,7 +889,7 @@ function renderV4(){
   kv(sr,"有效支撐",nv.sup?zTxt(nv.sup):av?"下方沒有有效支撐區":"未知",nv.sup?"dn":"");}
  // 5. 相關情境（只顯示已觸發或接近的一個；完整三種在「交易規劃」）
  {const box=$("ov_scn");box.innerHTML="";const sc=v.scenarios;
-  if(sc&&sc.available&&sc.relevant){const x=sc.list.find(y=>y.name===sc.relevant);box.append(el("div",{class:"note",text:`相關情境：${x.name}（${x.status}）`}),el("div",{class:"note",text:`觸發：${x.trigger}；失效：${x.invalidation}`}));}
+  if(sc&&sc.available&&sc.relevant){const x=sc.list.find(y=>y.name===sc.relevant);box.append(el("div",{class:"note"+(x.triggered&&!(x.eligible&&x.eligible.ok)?" warn":""),text:`相關情境：${x.name}（型態${x.status}${x.pattern&&x.pattern!=="—"?"："+x.pattern:""}｜交易資格${x.eligible&&x.eligible.ok?"通過":"未通過"}）`}),el("div",{class:"note",text:`觸發：${x.trigger}；失效：${x.invalidation}`}));}
   else box.append(el("div",{class:"note",text:"目前沒有已觸發或接近的情境（回測／突破／反轉）"}));}
  // 6. 每口風險與淨風報比（空手時；持倉看上方有效停損）
  {const rk=$("ov_risk");rk.innerHTML="";
@@ -901,7 +901,9 @@ function renderV4(){
  {const box=$("tp_scn");box.innerHTML="";const sc=v.scenarios;
   if(!sc||!sc.available)box.append(el("p",{class:"note",text:sc&&sc.why||"無法計算"}));
   else{const TS2={"已觸發":"up","接近":"warn","已失效":"dn"};for(const x of sc.list){const tb=el("table",{class:"kv"});
-    kv(tb,x.name,x.status,TS2[x.status]||"fl");if(x.status!=="資料不足"){kv(tb,"觸發",x.trigger);kv(tb,"失效",x.invalidation);if(x.entryZone)kv(tb,"進場區",`${fmt(x.entryZone[0])}～${fmt(x.entryZone[1])}`);
+    kv(tb,x.name,`型態：${x.status}${x.pattern&&x.pattern!=="—"?"（"+x.pattern+"）":""}`,TS2[x.status]||"fl");
+    if(x.eligible)kv(tb,"交易資格",x.eligible.ok?"通過（仍以交易建議為準）":"未通過："+x.eligible.blocks.slice(0,2).join("；"),x.eligible.ok?"up":x.triggered?"warn":"fl");
+    if(x.status!=="資料不足"){kv(tb,"觸發",x.trigger);kv(tb,"失效",x.invalidation);if(x.entryZone)kv(tb,"進場區",`${fmt(x.entryZone[0])}～${fmt(x.entryZone[1])}`);
     kv(tb,"停損",x.stop==null?"—":`${fmt(x.stop)}${x.stopSource==="atr"?"（沒有有效支撐，ATR 推估）":""}`);
     kv(tb,"目標",x.target!=null?`${fmt(x.target)}${x.targetSource==="atr"?"（ATR 推估，不是實際壓力）":""}`:x.targetSource==="near"?"壓力太近，空間有限":"不設目標（順勢）");
     kv(tb,"淨風報比",x.rrNet==null?(x.targetSource==="trend"?`—（停損 ${fmt(x.stopATR,1)}×ATR）`:"—"):`1 : ${fmt(x.rrNet,2)}`);
@@ -1145,7 +1147,7 @@ function renderAdvice(){
  $("q1d").textContent=`總分 ${R.score==null?"—":sgn(R.score)+fmt(R.score,1)}，覆蓋率 ${fmt(R.coverage,0)}%`;
  const tm=side?side.timing:null;
  $("q2").textContent=tm?(tm.confirmed?"已確認":"等待確認"):"—";$("q2").className=tm&&tm.confirmed?cls(side.plan.side):"fl";$("q2d").textContent=tm?tm.why:"";
- const rn=[...R.risk.notes];if(side&&!side.plan.ok)rn.push(side.plan.rr==null?"無法計算風報比":`淨風報比 1 : ${side.plan.rrNet??side.plan.rr} 不足 1 : ${S.rr.min}`);
+ const rn=[...R.risk.notes];if(side&&!side.plan.ok)rn.push(side.plan.rr==null?"無法計算風報比":`淨風報比 1 : ${fmt(side.plan.rrNet??side.plan.rr,2)} 不足 1 : ${S.rr.min}`);
  $("q3").textContent=rn.length?(R.risk.hot?"過熱":R.risk.cold?"超跌":R.risk.stale||!R.risk.coverageOk?"資料不足":"留意"):"正常";
  $("q3").className=rn.length?"dn":"fl";$("q3d").textContent=rn.join("；")||`MA20 乖離百分位 ${fmt(R.risk.bias20Pct,0)}`;
  $("conds").innerHTML="";
@@ -1237,7 +1239,7 @@ function renderZones(){
   row("停損",old?fmt(old.stop):"—",fmt(nw.stop));row("風險（點）",old?fmt(old.risk):"—",fmt(nw.risk));
   row("第一目標",old?fmt(old.target):"—",fmt(nw.target1)+(nw.t1Estimated?"（ATR 推估）":""));row("第二目標","—",nw.target2==null?"—":fmt(nw.target2));
   row("風報比",old&&old.rr!=null?"1 : "+old.rr:"—",nw.rr1==null?"—":`1 : ${nw.rr1}${nw.rr2!=null?`（第二目標 1 : ${nw.rr2}）`:""}`,nw.rr1!=null&&nw.rr1>=ZP.minRR?"up":"fl");
-  kv(t,"扣成本後風報比",nw.rr1Net==null?"—":`1 : ${nw.rr1Net}${nw.rr2Net!=null?`（第二目標 1 : ${nw.rr2Net}）`:""}`);
+  kv(t,"扣成本後風報比",nw.rr1Net==null?"—":`1 : ${fmt(nw.rr1Net,2)}${nw.rr2Net!=null?`（第二目標 1 : ${fmt(nw.rr2Net,2)}）`:""}`);
   kv(t,"微台每口預估損失",nw.lossPerLotTMF==null?"—":fmt(nw.lossPerLotTMF)+" 元（含來回成本）");
   if(nw.tooClose)kv(t,"提醒",nw.tooClose,"warn");
   kv(t,"整合後停損依據",nw.stopWhy);kv(t,"整合後目標依據",`第一：${nw.t1Why}；第二：${nw.t2Why}`);}
@@ -1414,7 +1416,7 @@ const ro=new ResizeObserver(()=>{drawMain();drawDed();drawHist();});ro.observe($
 /* ---------- 風報比試算 ---------- */
 /** 綜合結論：評分是否達進場標準（取自交易計畫）＋風報比是否達標。只是參考，不改變交易建議 */
 function rrComb(p,side){
- const P=R.plan||{},rrOk=p&&p.risk>0&&p.ok,rv=p&&(p.rrNet??p.rr),rrTxt=!(p&&p.risk>0)?"停損位置不合理，無法計算風報比":rrOk?`淨風報比 1 : ${rv} 達標`:`淨風報比 ${rv==null?"無法計算":"1 : "+rv} 未達 1 : ${S.rr.min}`;
+ const P=R.plan||{},rrOk=p&&p.risk>0&&p.ok,rv=p&&(p.rrNet??p.rr)!=null?fmt(p.rrNet??p.rr,2):null,rrTxt=!(p&&p.risk>0)?"停損位置不合理，無法計算風報比":rrOk?`淨風報比 1 : ${rv} 達標`:`淨風報比 ${rv==null?"無法計算":"1 : "+rv} 未達 1 : ${S.rr.min}`;
  if(P.position&&P.position!=="flat")return ["已有持倉：這裡只是試算；持倉請依已保存停損與出場規則","fl"];
  if(side&&side.plan&&side.plan.side<0)return ["評分策略只做多：做空方向只供計算參考","fl"];
  if(R.advice&&R.advice.action==="stale")return [`資料過期：無法確認評分是否達進場標準；${rrTxt}`,"warn"];
@@ -1431,7 +1433,7 @@ function renderRR(){
  const p=side.plan,m=(Q&&Q.multiplier)||({TXF:200,MXF:50,TMF:10}[S.product]),lots=nz($("rlots").value)||S.rr.lots;
  set("ostop",fmt(p.stop));set("otgt",fmt(p.target));
  if(!(p.risk>0)){["orr","orisk","orew"].forEach(i=>set(i,"—"));set("oconc","停損錯邊","dn");{const [t,c]=rrComb(p,side);set("rcomb",t,"rcomb "+c);}$("rnote").textContent=p.side>0?"做多時停損價要低於進場價。":"做空時停損價要高於進場價。";return;}
- set("orr",p.rr==null?"—":"1 : "+(p.rrNet??p.rr)+(p.rrNet!=null&&p.rrNet!==p.rr?`（未扣成本 ${p.rr}）`:""),p.ok?"up":"dn");set("orisk",fmt(p.risk)+" / "+fmt(p.risk*m*lots));set("orew",fmt(p.reward)+" / "+fmt(p.reward*m*lots));
+ set("orr",p.rr==null?"—":"1 : "+fmt(p.rrNet??p.rr,2)+(p.rrNet!=null&&p.rrNet!==p.rr?`（未扣成本 ${fmt(p.rr,2)}）`:""),p.ok?"up":"dn");set("orisk",fmt(p.risk)+" / "+fmt(p.risk*m*lots));set("orew",fmt(p.reward)+" / "+fmt(p.reward*m*lots));
  set("oconc",p.ok?"風報比達標":"風報比不足",p.ok?(p.side>0?"up":"dn"):"fl");{const [t,c]=rrComb(p,side);set("rcomb",t,"rcomb "+c);}
  $("rnote").textContent=`${p.side>0?"做多":"做空"} ${lots} 口，每點 ${m} 元。停損：${p.stopWhy}；目標：${p.tgtWhy}${p.targetSource==="atr"?"（ATR 推估，不是實際壓力）":""}。淨風報比扣除來回手續費、滑價與期交稅；最低要求 1 : ${S.rr.min}。風報比不是評分策略的進場條件，綜合結論只供參考，不會改變交易建議。`;
 }

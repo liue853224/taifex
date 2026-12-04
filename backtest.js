@@ -62,12 +62,14 @@ const Backtest = (() => {
   }
   /** 淨風報比：（目標毛利 − 來回成本）÷（停損損失＋來回成本），都用每口元計。報酬扣完成本 ≤ 0 → 0；缺值 → null */
   function netRR(o) {
+    // v4.3.1：完整精度（只在畫面顯示時四捨五入）；entryHasSlip＝進場價已含滑價（回測隔日開盤成交）→ 只再扣出場滑價；
+    // 期交稅用實際（未還原）合約價格：rawEntry／rawStop／rawTarget（沒給就用 entry／stop／target）
     if (!isNum(o.entry) || !isNum(o.stop) || !isNum(o.target)) return null;
-    const side = o.side === -1 ? -1 : 1, mult = o.mult || 10;
-    const risk = perLotRisk({ side, entry: o.entry, stop: o.stop, mult, slip: o.slip, commission: o.commission, taxRate: o.taxRate });
+    const side = o.side === -1 ? -1 : 1, mult = o.mult || 10, slipN = o.entryHasSlip ? 1 : 2;
+    const risk = perLotRisk({ side, entry: o.entry, stop: o.stop, rawEntry: o.rawEntry, rawStop: o.rawStop, mult, slip: o.slip, commission: o.commission, taxRate: o.taxRate, entryHasSlip: o.entryHasSlip });
     if (!(risk > 0)) return null;
-    const gross = (o.target - o.entry) * side * mult, cost = 2 * (o.slip || 0) * mult + 2 * (o.commission || 0) + (o.taxRate || 0) * mult * (Math.abs(o.entry) + Math.abs(o.target));
-    const rw = gross - cost; return rw <= 0 ? 0 : r2(rw / risk);
+    const gross = (o.target - o.entry) * side * mult, cost = slipN * (o.slip || 0) * mult + 2 * (o.commission || 0) + (o.taxRate || 0) * mult * (Math.abs(o.rawEntry ?? o.entry) + Math.abs(o.rawTarget ?? o.target));
+    const rw = gross - cost; return rw <= 0 ? 0 : rw / risk;
   }
   /** 交易計畫核心：輸入已挑好的有效支撐／壓力價位，輸出取整後的停損、目標、毛／淨風報比與來源。
    *  o：{ side, entry, support, resistance, atr, bufATR, fallbackATR(預設 2), targetATR(預設 3), noTarget:"trend"|"atr", minTargetATR(0.5), costs:{slipPts,commission,taxRate}, mult }
@@ -86,7 +88,7 @@ const Backtest = (() => {
     else targetSource = "trend";
     stop = roundPx(stop, side, "stop"); target = roundPx(target, side, "target");
     const risk = (E - stop) * side, c = o.costs || {}, mult = o.mult || 10;
-    const rr = target != null && risk > 0 && (target - E) * side > 0 ? r2((target - E) * side / risk) : target != null && risk > 0 ? 0 : null;
+    const rr = target != null && risk > 0 && (target - E) * side > 0 ? (target - E) * side / risk : target != null && risk > 0 ? 0 : null;
     const rrNet = target != null ? netRR({ side, entry: E, stop, target, mult, slip: c.slipPts, commission: c.commission, taxRate: c.taxRate }) : null;
     return { ok: risk > 0, side, entry: r2(E), stop, target, stopSource, targetSource, risk: r2(risk), stopATR: r2(risk / A), rr, rrNet,
       stopNote: stopSource === "atr" ? `沒有有效${side > 0 ? "支撐" : "壓力"}，以 ${o.fallbackATR ?? 2}×ATR 推估（備援）` : null,
@@ -199,7 +201,10 @@ const Backtest = (() => {
         if (g.stopATR > 0 && isNum(ctx.atr[g.signalIdx])) g.stop = roundPx(px - g.stopATR * ctx.atr[g.signalIdx], 1, "stop");   // 評分策略：停損＝實際進場價 − N×ATR（訊號日 ATR）
         let cancel = null;
         if (g.stop != null && px <= g.stop) cancel = "開盤跳空低於停損";
-        else if (g.stop != null && g.target != null && (g.target - px) / (px - g.stop) < g.minRR) cancel = `跳空後風報比 ${r2((g.target - px) / (px - g.stop))} 不足`;
+        else if (g.stop != null && g.target != null && isNum(g.minRR)) {   // v4.3.1：跳空後用淨風報比（成交價已含滑價；期交稅用未還原價格）
+          const nr = netRR({ entry: px, stop: g.stop, target: g.target, rawEntry: raw(i, px), rawStop: raw(i, g.stop), rawTarget: raw(i, g.target), mult, slip: cfg.slip, commission: cfg.commission, taxRate: cfg.taxRate, entryHasSlip: true });
+          if (!(g.target > px) || !(isNum(nr) && nr >= g.minRR)) cancel = `跳空後淨風報比 ${nr == null ? "—" : r2(nr)} 不足 ${g.minRR}`;
+        }
         if (cancel) { stats.canceled++; stats.cancelLog.push({ date: b.d, strategy: g.name, reason: cancel }); }
         else {
           let lots = cfg.lots;
