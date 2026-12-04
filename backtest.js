@@ -150,27 +150,32 @@ const Backtest = (() => {
     let cash = cfg.capital, pos = null, pendEntry = null, pendExit = null, pendScale = null, peak = cfg.capital;
     const SR = cfg.scale || null;   // 加碼／減碼（v4.2，使用者定義的規則 B／B）：{ add: bool, reduce: bool, ADDBRK[], SUPLO[], dropPts, profitATR, bufATR }
     const trades = [], equity = [], stats = { canceled: 0, marginFail: 0, cancelLog: [] };
-    const tradeCost = (i, px, lots) => lots * (cfg.commission + cfg.taxRate * raw(i, px) * mult);
-    // 成交帳本：每筆部位的進場／加碼／減碼／轉倉／出場與成本；交易淨損益＝全部已實現毛損益 − 全部成本（與資金變化一致）
-    const led = (type, i, lots, px, cost, gross = 0) => { pos.fills.push({ type, date: bars[i].d, lots, price: px == null ? null : r2(raw(i, px)), cost: Math.round(cost), gross: Math.round(gross) }); };
+    const fees = (i, px, lots) => ({ commission: lots * cfg.commission, tax: cfg.taxRate * raw(i, px) * mult * lots });   // 期交稅用未還原的實際合約價格
+    const tradeCost = (i, px, lots) => { const f = fees(i, px, lots); return f.commission + f.tax; };
+    /* 成交帳本（v4.3.1）：每筆成交記錄實際成交價、基準價（開盤價／停損價等）、滑價（元）、手續費、期交稅、已實現損益，全部保留完整精度。
+     * 進出場與加減碼的滑價已反映在成交價（slipInPrice:true），不再從成本扣；轉倉沒有模擬成交價，滑價另列在成本（slipInPrice:false）。
+     * 交易淨損益＝全部已實現毛損益 − 全部成本（手續費＋期交稅＋轉倉滑價），與資金變化一致。 */
+    const led = (type, i, lots, px, cost, gross = 0, x = {}) => { pos.fills.push({ type, date: bars[i].d, lots, price: px == null ? null : raw(i, px), base: x.base == null ? null : raw(i, x.base),
+      slipNT: x.slipNT ?? 0, slipInPrice: x.slipInPrice !== false, commission: x.commission ?? null, tax: x.tax ?? null, cost, gross }); };
+    const slipOf = lots => cfg.slip * mult * lots;
     const exit = (i, px, reason) => {
-      const pts = px - pos.entryPx, cost = tradeCost(i, px, pos.lots), g = pts * mult * pos.lots;
-      cash += g - cost; pos.cost += cost; pos.grossR = (pos.grossR || 0) + g; led("exit", i, pos.lots, px, cost, g);
+      const pts = px - pos.entryPx, f = fees(i, px, pos.lots), cost = f.commission + f.tax, g = pts * mult * pos.lots;
+      cash += g - cost; pos.cost += cost; pos.grossR = (pos.grossR || 0) + g; led("exit", i, pos.lots, px, cost, g, { base: px + cfg.slip, slipNT: slipOf(pos.lots), ...f });
       const lotsAll = pos.lots + (pos.reducedLots || 0);
       trades.push({ strategy: pos.name, key: pos.key, signalDate: bars[pos.signalIdx].d, entryDate: bars[pos.entryIdx].d, entryPrice: r2(raw(pos.entryIdx, pos.entryPx)),
         exitDate: bars[i].d, exitPrice: r2(raw(i, px)), lots: pos.lots, rule: pos.rule || null, scoreAtEntry: SC[pos.signalIdx], atrAtEntry: r2(ctx.atr[pos.signalIdx]),
         stop0: pos.stop0 == null ? null : r2(raw(pos.signalIdx, pos.stop0)), target0: pos.target0 == null ? null : r2(raw(pos.signalIdx, pos.target0)), rrEst: pos.rrEst,
         lots0: pos.lots0, lotsMax: pos.lotsMax || pos.lots0, added: !!pos.added, reduced: pos.reduced || 0, scaleRealized: Math.round(pos.realized || 0),
-        points: r2(pts), gross: Math.round(pos.grossR), cost: Math.round(pos.cost), net: Math.round(pos.grossR - pos.cost), lastLegNet: Math.round(g - cost), fills: pos.fills, lotsTraded: lotsAll,
-        slippageCost: Math.round(cfg.slip * mult * pos.lots * (2 + 2 * pos.rolls)), holdDays: i - pos.entryIdx + 1, rolls: pos.rolls, reason });
+        points: r2(pts), gross: pos.grossR, cost: pos.cost, net: pos.grossR - pos.cost, lastLegNet: g - cost, fills: pos.fills, lotsTraded: lotsAll,
+        slippageCost: pos.fills.reduce((a, x) => a + (x.slipNT || 0), 0), /* v4.3.1：逐筆加總（含加碼、減碼、轉倉） */ holdDays: i - pos.entryIdx + 1, rolls: pos.rolls, reason });
       pos = null;
     };
     for (let i = i0; i <= i1; i++) {
       const b = bars[i];
       // 1. 轉倉
       if (pos && i > pos.entryIdx && b.contract && bars[i - 1].contract && b.contract !== bars[i - 1].contract) {
-        const c = pos.lots * (2 * cfg.commission + cfg.taxRate * mult * (raw(i - 1, C[i - 1]) + raw(i, b.o))) + 2 * cfg.slip * mult * pos.lots;
-        cash -= c; pos.cost += c; pos.rolls++; led("roll", i, pos.lots, b.o, c);
+        const fc = 2 * cfg.commission * pos.lots, ft = cfg.taxRate * mult * (raw(i - 1, C[i - 1]) + raw(i, b.o)) * pos.lots, fs = 2 * slipOf(pos.lots), c = fc + ft + fs;
+        cash -= c; pos.cost += c; pos.rolls++; led("roll", i, pos.lots, b.o, c, 0, { base: b.o, slipNT: fs, slipInPrice: false, commission: fc, tax: ft });
       }
       // 2. 收盤型出場 → 今日開盤
       if (pos && pendExit) { exit(i, b.o - cfg.slip, pendExit); pendExit = null; }
@@ -178,9 +183,9 @@ const Backtest = (() => {
       if (pos && pendScale) {
         const g = pendScale; pendScale = null;
         if (g.type === "reduce" && pos.lots >= 2) {
-          const n = Math.floor(pos.lots / 2), px = b.o - cfg.slip, pts = px - pos.entryPx, cost = tradeCost(i, px, n);
+          const n = Math.floor(pos.lots / 2), px = b.o - cfg.slip, pts = px - pos.entryPx, rf = fees(i, px, n), cost = rf.commission + rf.tax;
           cash += pts * mult * n - cost; pos.realized = (pos.realized || 0) + pts * mult * n - cost; pos.grossR = (pos.grossR || 0) + pts * mult * n; pos.cost += cost;
-          pos.lots -= n; pos.reduced = (pos.reduced || 0) + 1; pos.reducedLots = (pos.reducedLots || 0) + n; led("reduce", i, n, px, cost, pts * mult * n);
+          pos.lots -= n; pos.reduced = (pos.reduced || 0) + 1; pos.reducedLots = (pos.reducedLots || 0) + n; led("reduce", i, n, px, cost, pts * mult * n, { base: b.o, slipNT: slipOf(n), ...rf });
           stats.scaleLog = stats.scaleLog || []; stats.scaleLog.push({ date: b.d, type: "減碼", lots: n, price: r2(raw(i, px)), why: g.why });
         } else if (g.type === "add" && !pos.added) {
           // v4.3：共用 addOnCheck；停損只收緊；保證金、風險 %、單筆最大虧損任一不符 → 取消加碼（不自動減口數）
@@ -190,8 +195,8 @@ const Backtest = (() => {
             slip: cfg.slip, commission: cfg.commission, taxRate: cfg.taxRate, maxLossNT: cfg.maxLossNT, equity: eqNow, riskPct: cfg.riskPct, marginPerLot: margin });
           stats.scaleLog = stats.scaleLog || [];
           if (!chk.ok) stats.scaleLog.push({ date: b.d, type: "加碼取消", why: chk.fails.join("；") });
-          else { const cst = tradeCost(i, px, add); cash -= cst; pos.cost += cst;
-            pos.entryPx = avg0; pos.lots += add; pos.added = true; pos.lotsMax = Math.max(pos.lotsMax || pos.lots0, pos.lots); led("add", i, add, px, cst); pos.stop = Math.max(pos.stop ?? -Infinity, chk.stop);
+          else { const af = fees(i, px, add), cst = af.commission + af.tax; cash -= cst; pos.cost += cst;
+            pos.entryPx = avg0; pos.lots += add; pos.added = true; pos.lotsMax = Math.max(pos.lotsMax || pos.lots0, pos.lots); led("add", i, add, px, cst, 0, { base: b.o, slipNT: slipOf(add), ...af }); pos.stop = Math.max(pos.stop ?? -Infinity, chk.stop);
             stats.scaleLog.push({ date: b.d, type: "加碼", lots: add, price: r2(raw(i, px)), stop: r2(raw(i, pos.stop)), riskNT: chk.riskNT, why: g.why }); }
         }
       }
@@ -215,8 +220,8 @@ const Backtest = (() => {
           if (lossCap != null) lots = Math.min(lots, lossCap);
           if (isNum(margin) && margin > 0) lots = Math.min(lots, Math.floor(eqPrev / margin));
           if (lots < 1) { stats.marginFail++; stats.cancelLog.push({ date: b.d, strategy: g.name, reason: lossCap === 0 ? (perLot == null ? "沒有停損，無法依單筆最大虧損計算口數" : "單筆最大虧損不足以建立 1 口") : "保證金或單筆風險上限不足以建立 1 口" }); }
-          else { const cst = tradeCost(i, px, lots); cash -= cst;
-            pos = { ...g, entryIdx: i, entryPx: px, lots, lots0: lots, cost: cst, rolls: 0, stop0: g.stop, target0: g.target, grossR: 0, fills: [] }; led("entry", i, lots, px, cst); }
+          else { const ef = fees(i, px, lots), cst = ef.commission + ef.tax; cash -= cst;
+            pos = { ...g, entryIdx: i, entryPx: px, lots, lots0: lots, cost: cst, rolls: 0, stop0: g.stop, target0: g.target, grossR: 0, fills: [] }; led("entry", i, lots, px, cst, 0, { base: b.o, slipNT: slipOf(lots), ...ef }); }
         }
       }
       // 4. 盤中出場
@@ -282,14 +287,15 @@ const Backtest = (() => {
       equity.push({ d: b.d, eq: Math.round(eq), dd: Math.round(peak - eq), ddPct: r2((peak - eq) / peak * 100), inPos: !!pos, close: C[i], raw: r2(raw(i, C[i])) });
     }
     const unreal = pos ? (C[i1] - pos.entryPx) * mult * pos.lots : 0;
-    const openPosition = pos ? { unrealizedGross: Math.round(unreal), realizedGross: Math.round(pos.grossR || 0), costsPaid: Math.round(pos.cost), netSoFar: Math.round((pos.grossR || 0) + unreal - pos.cost), lots: pos.lots, fills: pos.fills, signalDate: bars[pos.signalIdx].d, entryDate: bars[pos.entryIdx].d, entryPrice: r2(raw(pos.entryIdx, pos.entryPx)), entryPxAdj: pos.entryPx, entryIdx: pos.entryIdx,
+    const openPosition = pos ? { unrealizedGross: unreal, realizedGross: pos.grossR || 0, costsPaid: pos.cost, netSoFar: (pos.grossR || 0) + unreal - pos.cost, slippageSoFar: pos.fills.reduce((a, x) => a + (x.slipNT || 0), 0), lots: pos.lots, fills: pos.fills, signalDate: bars[pos.signalIdx].d, entryDate: bars[pos.entryIdx].d, entryPrice: r2(raw(pos.entryIdx, pos.entryPx)), entryPxAdj: pos.entryPx, entryIdx: pos.entryIdx,
       stop: pos.stop == null ? null : r2(raw(i1, pos.stop)), stopAdj: pos.stop, stop0: pos.stop0 == null ? null : r2(raw(pos.entryIdx, pos.stop0)), atrAtSignal: r2(ctx.atr[pos.signalIdx]), trailed: !!pos.trailed,
       rule: pos.rule || null, entryScore: pos.rule === "cross" ? pos.entryScore : null, reached: pos.rule === "cross" ? !!pos.reached : null } : null;
     const pending = pendExit ? { type: "exit", reason: pendExit, signalDate: bars[i1].d } : pendEntry ? { type: "entry", rule: pendEntry.rule || null, signalDate: bars[pendEntry.signalIdx].d, score: SC[pendEntry.signalIdx] } : null;
     // 帳務核對：已平倉交易淨損益加總 ＋ 未平倉部位（已實現－已付成本＋未實現）＝ 期末資金 − 期初資金
-    const endEq = equity.length ? equity[equity.length - 1].eq : cfg.capital, tradeSum = trades.reduce((a, t) => a + t.net, 0), openNet = openPosition ? openPosition.netSoFar : 0;
-    const ledger = { tradeNetSum: Math.round(tradeSum), openNet, equityChange: Math.round(endEq - cfg.capital), diff: Math.round(endEq - cfg.capital - tradeSum - openNet) };
-    if (Math.abs(ledger.diff) > Math.max(2, trades.length)) warn.push(`帳務核對差額 ${ledger.diff} 元（交易淨損益加總與資金變化不一致）`);
+    // v4.3.1：用完整精度的期末權益核對（equity 陣列是顯示用的取整值）
+    const endEq = cash + unreal, tradeSum = trades.reduce((a, t) => a + t.net, 0), openNet = openPosition ? openPosition.netSoFar : 0;
+    const ledger = { tradeNetSum: tradeSum, openNet, equityChange: endEq - cfg.capital, diff: r2(endEq - cfg.capital - tradeSum - openNet), slippageTotal: trades.reduce((a, t) => a + t.slippageCost, 0) + (openPosition ? openPosition.slippageSoFar : 0) };
+    if (Math.abs(ledger.diff) > 0.01) warn.push(`帳務核對差額 ${ledger.diff} 元（交易淨損益加總與資金變化不一致）`);
     return { openPosition, pending, ledger, cfg: { ...cfg, COV: undefined, OK: undefined, RAW: undefined, KEY: undefined, GATE: undefined, mult, marginPerLot: margin }, trades, equity, stats, metrics: metrics(cfg.capital, trades, equity, stats), monthly: monthly(cfg.capital, equity), warnings: warn };
   }
 

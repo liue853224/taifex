@@ -21,7 +21,9 @@ test("成交：訊號隔日開盤＋滑價進場；觸及目標以目標價−�
   const t = r.trades[0];
   assert.equal(t.entryDate, bars[11].d); assert.equal(t.entryPrice, 101); assert.equal(t.exitPrice, 109); assert.equal(t.reason, "達到目標");
   const cost = 2 * 20 + 0.00002 * 101 * 10 + 0.00002 * 109 * 10;
-  assert.equal(t.gross, (109 - 101) * 10); assert.equal(t.net, Math.round(80 - cost)); assert.equal(t.cost, Math.round(cost));
+  // v4.3.1：帳本保留完整精度（顯示時才取整）
+  assert.equal(t.gross, (109 - 101) * 10); assert.ok(Math.abs(t.net - (80 - cost)) < 1e-9); assert.ok(Math.abs(t.cost - cost) < 1e-9);
+  assert.equal(t.slippageCost, 2 * 1 * 10, "進出場各 1 點滑價（已含在成交價）");
   assert.equal(r.metrics.final, Math.round(100000 + 80 - cost)); assert.equal(t.holdDays, 2);
 });
 test("跳空停損：開盤直接低於停損，用開盤價出場，不假設在停損價成交", () => {
