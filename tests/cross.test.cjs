@@ -76,3 +76,15 @@ test("評分快速回升提醒：與歷史收盤評分一致，只提醒不改�
   const R2 = E.analyze({ bars: b, settings: s, ohlc: true, now });
   assert.equal(R2.scoreStrategy.jump.hit, false); assert.equal(R2.advice.action, R.advice.action); assert.equal(R2.advice.label, R.advice.label);
 });
+
+test("斜率連續分數：預設關閉；開啟後分數落在 ±1 且非五級", () => {
+  assert.equal(E.DEFAULTS.deduction.slopeContinuous, false);
+  const bars = walk2(500, 7), s = E.clone(E.DEFAULTS); s.deduction.slopeContinuous = true;
+  assert.deepEqual(E.validate(s), []);
+  const pts = E.scoreHistory(E.prepare(bars, s), 300).points, s0 = E.scoreHistory(E.prepare(bars, E.clone(E.DEFAULTS)), 300).points;
+  assert.equal(pts.length, s0.length);
+  const R = E.analyze({ bars, settings: s, ohlc: true, now: Date.parse(bars.at(-1).d + "T20:00:00+08:00") }), f = R.factors.find(x => x.key === "slope");
+  assert.ok(f.score >= -1 && f.score <= 1); assert.ok(/連續分數/.test(f.reason));
+  const bad = E.clone(E.DEFAULTS); bad.deduction.slopeContinuous = "yes"; assert.ok(E.validate(bad).join("").includes("斜率連續分數"));
+  assert.ok(pts.some((p, k) => p.score !== s0[k].score), "開啟後歷史評分應該不同");
+});

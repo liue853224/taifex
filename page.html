@@ -426,7 +426,8 @@ const fmt=(v,d=0)=>v==null||!isFinite(v)?"—":Number(v).toLocaleString("zh-TW",
 const sgn=v=>v>0?"+":"";
 const cls=v=>v>0?"up":v<0?"dn":"fl";
 const nz=v=>{const x=parseFloat(v);return isFinite(x)?x:null};
-const SCORETXT={"1":"+1 明確偏多","0.5":"+0.5 初步偏多","0":"0 中性","-0.5":"-0.5 初步偏空","-1":"-1 明確偏空"};
+const SCORETXT0={"1":"+1 明確偏多","0.5":"+0.5 初步偏多","0":"0 中性","-0.5":"-0.5 初步偏空","-1":"-1 明確偏空"};
+const SCORETXT=new Proxy(SCORETXT0,{get:(o,k)=>k in o?o[k]:(isFinite(+k)?`${+k>0?"+":""}${(+k).toFixed(2)} ${+k>=0.75?"明確偏多":+k>=0.25?"偏多":+k<=-0.75?"明確偏空":+k<=-0.25?"偏空":"中性"}（連續）`:undefined)});   // 連續分數（斜率實驗選項）沒有固定五級文字
 const DIRTXT={"1":"上揚","0":"持平","-1":"下彎"};
 const pvS=x=>x==null?"—":String(x).replace(/^[vs]\d+-/,"");
 function lsGet(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}}
@@ -468,7 +469,7 @@ const GROUPS=[
    ["v4.candWeights.macd","候選權重：MACD","num"],["v4.candWeights.volume","候選權重：量價","num"],["v4.candWeights.boll","候選權重：布林","num"],["v4.candWeights.bias","候選權重：乖離（預設 0，移到進場品質）","num"],
    ["risk.maxLossNT","單筆最大虧損金額（元，0＝不設；不足 1 口時不給正式買進）","num"],["costs.commission","交易成本：手續費（元／口／邊）","num"],["costs.taxRate","交易成本：期交稅率","num"],["costs.slipPts","交易成本：滑價（點／邊）","num"]]],
  ["進場條件",[["minCoverage","最低資料覆蓋率 %","num"],["quoteRefreshSec","盤中自動更新間隔（秒，5～60）","int"],["quotePrimary","即時報價主要來源","sel",[["yahoo","Yahoo 股市（預設；失敗時改用期交所）"],["taifex","期交所（失敗時改用 Yahoo 股市）"]]],["trustYahoo","Yahoo 股市報價視為正式即時報價（關閉則只顯示、不產生進場訊號）","bool"],["rr.min","最低風報比（1 : X）","num"],["rr.lots","預設口數","int"],["allowShort","啟用做空建議","bool"]]],
- ["均線扣抵與斜率",[["deduction.days","扣抵預測天數","int"],["deduction.factorDays","評分用扣抵天數","int"],["deduction.slopeN","均線斜率計算週期","int"],["deduction.flatPct","持平門檻（%／日）","num"],["deduction.actualShare","實際斜率占比 %（其餘為扣抵預測）","num"]]],
+ ["均線扣抵與斜率",[["deduction.days","扣抵預測天數","int"],["deduction.factorDays","評分用扣抵天數","int"],["deduction.slopeN","均線斜率計算週期","int"],["deduction.flatPct","持平門檻（%／日）","num"],["deduction.slopeContinuous","斜率因子改用連續分數（實驗性：回測小幅改善、證據有限；改了會重算所有歷史評分）","bool"],["deduction.actualShare","實際斜率占比 %（其餘為扣抵預測）","num"]]],
  ["MACD",[["macd.fast","快線","int"],["macd.slow","慢線","int"],["macd.sig","訊號線","int"],["macd.fadeBars","柱體連續縮短幾根轉向","int"]]],
  ["布林通道",[["boll.n","週期","int"],["boll.k","標準差倍數","num"],["boll.squeezePct","帶寬百分位 ≤ 此值視為收斂","num"]]],
  ["量價",[["volume.source","量能來源","sel",[["spot","加權指數成交金額（證交所，上市）"],["futures","台指期成交量（全部月份）"]]],["volume.n","均量天數（完整交易日）","int"],["volume.hi","放量門檻（倍）","num"],["volume.lo","縮量門檻（倍）","num"]]],

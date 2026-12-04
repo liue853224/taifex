@@ -26,7 +26,7 @@ const Engine = (() => {
     v4: { trendModel: "v3", decisionModel: "v3", levelSource: "zones", candWeights: { weekly: 15, align: 15, slope: 10, structure: 25, macd: 15, volume: 15, boll: 5, bias: 0 },
       quality: { wRR: 35, wHeat: 25, wSup: 25, wMom: 15, buy: 60, good: 75, wait: 40 }, regime: { confirm: 3, bull: 20, bear: -20, adxStrong: 25, adxWeak: 20, fast: 20, deep: 8 }, hold: { reduceHeatPct: 95 } },   // v3.9.1：使用者認定 Yahoo 股市台指期近一報價可用 → 視同正式即時報價（可在設定關閉）
     rr: { min: 2, lots: 1 },
-    deduction: { days: 5, factorDays: 3, slopeN: 3, flatPct: 0.02, actualShare: 70 },
+    deduction: { days: 5, factorDays: 3, slopeN: 3, flatPct: 0.02, actualShare: 70, slopeContinuous: false },   // slopeContinuous：斜率因子改用連續分數（實驗性，預設關閉）
     macd: { fast: 12, slow: 26, sig: 9, fadeBars: 3 },
     boll: { n: 20, k: 2, squeezePct: 20 },
     pctDays: 252,
@@ -130,6 +130,7 @@ const Engine = (() => {
     int(s.deduction.days, 1, 20, "扣抵預測天數"); int(s.deduction.factorDays, 1, 20, "因子用扣抵天數");
     int(s.deduction.slopeN, 1, 20, "均線斜率週期"); rng(s.deduction.flatPct, 0, 5, "持平門檻");
     rng(s.deduction.actualShare, 0, 100, "實際斜率占比");
+    if (s.deduction.slopeContinuous != null && typeof s.deduction.slopeContinuous !== "boolean") e.push("斜率連續分數需為是或否");
     int(s.macd.fast, 1, 200, "MACD 快線"); int(s.macd.slow, 2, 400, "MACD 慢線"); int(s.macd.sig, 1, 200, "MACD 訊號線");
     if (s.macd.fast >= s.macd.slow) e.push("MACD 快線需小於慢線");
     int(s.macd.fadeBars, 1, 20, "柱體連續縮短根數");
@@ -430,6 +431,7 @@ const Engine = (() => {
   const dirOf = (pct, flat) => (pct == null ? null : pct > flat ? 1 : pct < -flat ? -1 : 0);
   const DIRTXT = { 1: "上揚", 0: "持平", "-1": "下彎" };
   const snap = v => Math.max(-1, Math.min(1, Math.round(v * 2) / 2));
+  const rms60 = (arr, i) => { let v = 0, c = 0; for (let j = Math.max(0, i - 59); j <= i; j++) if (arr[j] != null && isFinite(arr[j])) { v += arr[j] ** 2; c++; } return c < 20 ? null : Math.sqrt(v / c) || null; };   // 近 60 根、以 0 為中心的均方根
   const countMap = (ups, downs) => { const d = ups - downs; if (ups === 3) return 1; if (downs === 3) return -1; if (d >= 1 && ups >= 2) return 0.5; if (d <= -1 && downs >= 2) return -0.5; return 0; };
 
   /* ---------- 均線扣抵 ---------- */
@@ -521,7 +523,7 @@ const Engine = (() => {
     const tc = o.tc != null ? o.tc : i, P = isNum(o.P) ? o.P : C[i], today = o.today || bars[i].d, mstate = o.mstate || "closed", prov = !!o.prov;
     const ATR = ctx.atr[tc], zoneW = ATR ? ATR * s.pivot.zoneATR : 0, ohlc = ctx.ohlc;
     const F = {};
-    const fac = (k, score, reason, extra = {}) => { F[k] = { key: k, name: FNAME[k], score: score == null ? null : snap(score), available: score != null, provisional: false, reason, ...extra }; };
+    const fac = (k, score, reason, extra = {}) => { F[k] = { key: k, name: FNAME[k], score: score == null ? null : extra.continuous ? r2(Math.max(-1, Math.min(1, score))) : snap(score), available: score != null, provisional: false, reason, ...extra }; };
 
     // 週線：已完成的週 K ＋ 本週到第 i 根為止（未完成則標示暫時）
     (() => {
@@ -561,8 +563,17 @@ const Engine = (() => {
       const pred = three.map(N => { const m = predMA(ctx, i, N, h, P); return m == null ? 0 : dirOf((m - mas[N][i]) / (mas[N][i] - AD[i]) * 100 / h, flat); });
       const cnt = a => [a.filter(v => v === 1).length, a.filter(v => v === -1).length];
       const A = countMap(...cnt(act)), B = countMap(...cnt(pred)), w = s.deduction.actualShare / 100;
-      const raw = A * w + B * (1 - w), sc = Math.sign(raw) * (Math.abs(raw) >= 0.75 ? 1 : Math.abs(raw) >= 0.35 ? 0.5 : 0);   // 只有預測、沒有實際斜率時不足以改變分數
+      let raw = A * w + B * (1 - w), sc = Math.sign(raw) * (Math.abs(raw) >= 0.75 ? 1 : Math.abs(raw) >= 0.35 ? 0.5 : 0);   // 只有預測、沒有實際斜率時不足以改變分數
       const txt = a => three.map((N, k) => `MA${N}${DIRTXT[a[k]]}`).join("、");
+      if (s.deduction.slopeContinuous) {   // 連續版（實驗性）：各均線每日斜率 ÷ 自身近 60 日斜率的均方根，再以 tanh 壓到 ±1；實際／預估照同樣比例加權
+        const key = "slp" + n; ctx[key] = ctx[key] || {};
+        const sl = N => { if (!ctx[key][N]) { const a = Array(C.length).fill(null); for (let j = n; j < C.length; j++) if (mas[N][j] != null && mas[N][j - n] != null) a[j] = (mas[N][j] - mas[N][j - n]) / (mas[N][j - n] - AD[j - n]) / n; ctx[key][N] = a; } return ctx[key][N]; };
+        const za = three.map(N => { const a = sl(N), sd = rms60(a, i); return sd && a[i] != null ? Math.tanh(a[i] / sd) : 0; });
+        const zp = three.map(N => { const sd = rms60(sl(N), i), m = predMA(ctx, i, N, h, P); return sd && m != null ? Math.tanh((m - mas[N][i]) / (mas[N][i] - AD[i]) / h / sd) : 0; });
+        const av = a => a.reduce((x, y) => x + y, 0) / a.length; raw = av(za) * w + av(zp) * (1 - w); sc = r2(Math.max(-1, Math.min(1, raw)));
+        const zt = a => three.map((N, k) => `MA${N} ${a[k] >= 0 ? "+" : ""}${r2(a[k])}`).join("、");
+        return fac("slope", sc, `連續分數：實際 ${zt(za)}；${h} 日扣抵 ${zt(zp)}；${Math.round(w * 100)}/${Math.round((1 - w) * 100)} 加權 ${r2(raw)}（斜率 ÷ 近 60 日典型斜率）`, { raw: r2(raw), continuous: true });
+      }
       fac("slope", sc, `實際：${txt(act)}（${A}）；${h} 日扣抵：${txt(pred)}（${B}）；${Math.round(w * 100)}/${Math.round((1 - w) * 100)} 加權 ${r2(raw)}`, { raw: r2(raw) });
       F.slope.provisional = prov;
     })();
