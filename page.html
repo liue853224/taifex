@@ -1204,7 +1204,7 @@ function renderZones(){
  if(Z.current)box.append(zone(Z.current));
  box.append(el("div",{class:"note",text:`── 現價 ${fmt(Z.refPrice)} ──`,style:"text-align:center;margin:6px 0"}));
  Z.supports.slice(0,4).forEach(z=>box.append(zone(z)));
- if(Z.volumeProfile){const v=Z.volumeProfile;box.append(el("p",{class:"note",text:`成交量分布（估算）：POC ${fmt(v.poc)}、VAH ${fmt(v.vah)}、VAL ${fmt(v.val)}${v.lvn.length?`；低量區 ${v.lvn.slice(0,4).map(x=>fmt(x)).join("、")}`:""}。${v.note}；成交密集區不等於必然有效的支撐壓力。`}));}
+ if(Z.volumeProfile){const v=Z.volumeProfile;box.append(el("p",{class:"note",text:`成交量分布（${v.real?"實際分價量":"日 K 估算、低精度"}）：POC ${fmt(v.poc)}、VAH ${fmt(v.vah)}、VAL ${fmt(v.val)}${v.lvn.length?`；低量區 ${v.lvn.slice(0,4).map(x=>fmt(x)).join("、")}`:""}。${v.note}；成交密集區不等於必然有效的支撐壓力。`}));}
  // 比較
  const ZP=R.levels.zonePlan,t=el("table",{class:"zt"});
  const row=(name,o,n,c)=>kv(t,name,`${o}　→　${n}`,c||"");

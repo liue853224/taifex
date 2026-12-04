@@ -6,27 +6,34 @@ const Levels = (() => {
   const isNum = v => typeof v === "number" && isFinite(v);
   const r2 = x => (isNum(x) ? Math.round(x * 100) / 100 : null);
   const COST = { commission: 20, taxRate: 0.00002, slip: 1 };   // 每口單邊手續費（元）、期交稅率、滑價（點）
-  const DEFAULTS = { mergeATR: 0.25, maxWidthATR: 1, lookback: 120, vpBars: 60, vpBinATR: 0.25, touchATR: 0.1, reactATR: 1, reactBars: 5, maxZones: 6, boxBars: 15, boxATR: 3 };
+  const DEFAULTS = { mergeATR: 0.25, maxWidthATR: 1, lookback: 120, vpBars: 60, vpBinATR: 0.25, vpEstWeight: 0.5, touchATR: 0.1, reactATR: 1, reactBars: 5, maxZones: 6, boxBars: 15, boxATR: 3 };
   // 來源分組：同一組視為高度相關，不當作獨立證據
   const GROUP = { range: "structure", pivot: "structure", ma: "ma", bollMid: "ma", boll: "boll", avwap: "avwap", vp: "vp", gap: "gap", box: "box", opt: "options" };
   const GROUP_NAME = { structure: "價格結構（前高前低／Pivot）", ma: "均線（含布林中軌）", boll: "布林上下軌", avwap: "AVWAP", vp: "成交量分布（估算）", gap: "跳空缺口", box: "整理區", options: "選擇權 OI" };
 
   /** 日 K 低精度成交量分布：每根 K 的量平均分到最高～最低之間的價格格子 */
+  /** 成交量分布。real：有逐筆／分價量資料時（目前沒有可驗證來源，一律 false）；否則用日 K 估算（每根 K 的量平均分到最高～最低價）。
+   *  v4.3：檢查缺值、價格順序與邊界，並驗證「分配後總量＝原始總量」（量能守恆）；估算版標示低精度，強度計算時降權。 */
   function volumeProfile(ctx, tc, L) {
-    const bars = ctx.bars, A = ctx.atr[tc], from = Math.max(0, tc - L.vpBars + 1);
-    if (!A || !bars.slice(from, tc + 1).every(b => isNum(b.v))) return null;
-    let lo = Infinity, hi = -Infinity; for (let i = from; i <= tc; i++) { lo = Math.min(lo, bars[i].l); hi = Math.max(hi, bars[i].h); }
-    const w = Math.max(A * L.vpBinATR, 1), nb = Math.max(1, Math.ceil((hi - lo) / w)), vol = Array(nb).fill(0);
-    for (let i = from; i <= tc; i++) { const b = bars[i], a = Math.floor((b.l - lo) / w), z = Math.min(nb - 1, Math.floor((b.h - lo) / w)), per = b.v / (z - a + 1); for (let k = a; k <= z; k++) vol[k] += per; }
-    const mid = k => lo + (k + 0.5) * w, tot = vol.reduce((x, y) => x + y, 0);
+    const bars = ctx.bars, A = ctx.atr[tc], from = Math.max(0, tc - L.vpBars + 1), seg = bars.slice(from, tc + 1);
+    if (!isNum(A) || !(A > 0) || !seg.length) return null;
+    if (!seg.every(b => isNum(b.v) && b.v >= 0 && isNum(b.h) && isNum(b.l) && b.h >= b.l)) return null;   // 缺量、負量、高低價錯置 → 不估算
+    let lo = Infinity, hi = -Infinity; for (const b of seg) { lo = Math.min(lo, b.l); hi = Math.max(hi, b.h); }
+    const w = Math.max(A * L.vpBinATR, 1), nb = Math.max(1, Math.ceil((hi - lo) / w) || 1), vol = Array(nb).fill(0), bin = x => Math.max(0, Math.min(nb - 1, Math.floor((x - lo) / w)));
+    for (const b of seg) { const a = bin(b.l), z = bin(b.h), per = b.v / (z - a + 1); for (let k = a; k <= z; k++) vol[k] += per; }
+    const mid = k => lo + (k + 0.5) * w, tot = vol.reduce((x, y) => x + y, 0), src = seg.reduce((x, b) => x + b.v, 0);
+    const conserved = Math.abs(tot - src) <= Math.max(1e-6, src * 1e-9);
+    if (!(tot > 0)) return null;
     let poc = 0; vol.forEach((v, k) => { if (v > vol[poc]) poc = k; });
     let a = poc, z = poc, acc = vol[poc];   // 價值區：從 POC 往兩側擴到 70%
     while (acc < 0.7 * tot && (a > 0 || z < nb - 1)) { const up = z < nb - 1 ? vol[z + 1] : -1, dn = a > 0 ? vol[a - 1] : -1; if (up >= dn) acc += vol[++z]; else acc += vol[--a]; }
     const avg = tot / nb, hvn = [], lvn = [];
     for (let k = 1; k < nb - 1; k++) { if (k !== poc && vol[k] > vol[k - 1] && vol[k] >= vol[k + 1] && vol[k] > 1.3 * avg) hvn.push(mid(k)); if (vol[k] < vol[k - 1] && vol[k] <= vol[k + 1] && vol[k] < 0.5 * avg) lvn.push(r2(mid(k))); }
-    return { poc: r2(mid(poc)), vah: r2(lo + (z + 1) * w), val: r2(lo + a * w), hvn: hvn.map(r2), lvn, bins: vol.map((v, k) => ({ p: r2(mid(k)), v: Math.round(v) })), from: bars[from].d, to: bars[tc].d,
-      approx: true, note: `以最近 ${tc - from + 1} 根日 K 估算（每根 K 的量平均分配到最高～最低價），沒有逐筆資料，屬低精度估算` };
+    return { poc: r2(mid(poc)), vah: r2(Math.min(hi, lo + (z + 1) * w)), val: r2(lo + a * w), hvn: hvn.map(r2), lvn, bins: vol.map((v, k) => ({ p: r2(mid(k)), v: Math.round(v) })), from: bars[from].d, to: bars[tc].d,
+      real: false, approx: true, precision: "low", weight: L.vpEstWeight ?? 0.5, conserved, totalVolume: src, binWidth: r2(w),
+      note: `以最近 ${seg.length} 根日 K 估算（每根 K 的量平均分配到最高～最低價），沒有逐筆資料，屬低精度估算；計算支撐壓力強度時只算 ${L.vpEstWeight ?? 0.5} 個獨立來源` };
   }
+
 
   function candidates(ctx, tc, L, extra) {
     const bars = ctx.bars, C = ctx.C, out = [], A = ctx.atr[tc] || 0;
@@ -106,10 +113,12 @@ const Levels = (() => {
     const zones = merge(list, A, L.mergeATR, L.maxWidthATR).map(z => {
       const side = z.hi < P ? 1 : z.lo > P ? -1 : 0;   // 1 支撐、-1 壓力、0 現價所在區
       const groups = [...new Set(z.items.map(c => c.group))];
+      // v4.3：日 K 估算的成交量分布（POC／VAH／VAL／高量區）降權，只算部分獨立來源
+      const nIndep = groups.length - (groups.includes("vp") && vp && !vp.real ? 1 - (vp.weight ?? 0.5) : 0);
       const eps = side === 0 ? [] : tests(ctx, tc, z, side, L), eff = eps.filter(e => e.effective), last = eps[eps.length - 1];
       const ageDays = last ? tc - last.i : null, reacts = eps.filter(e => e.done).map(e => e.react), vols = eps.map(e => e.volOk).filter(v => v != null);
       const part = {
-        indep: 35 * Math.min(groups.length, 3) / 3,
+        indep: 35 * Math.min(nIndep, 3) / 3,
         tests: 30 * Math.min(eff.length, 3) / 3,
         recency: ageDays == null ? 0 : ageDays <= 20 ? 15 : ageDays <= 60 ? 7.5 : 0,
         reaction: reacts.length ? 10 * Math.min(2, reacts.reduce((a, b) => a + b, 0) / reacts.length) / 2 : 0,

@@ -135,3 +135,21 @@ test("情境劇本：回測／突破／反轉各有觸發、失效、進場區�
   // 不加進總分：決策分數與沒有劇本時相同（劇本只是附加輸出）
   assert.match(AT(BARS.slice(0, 600), s).v4.scenarios.note, /不加進評分/);
 });
+
+// ---------- P1-6 成交量分布精度 ----------
+const LV = require("../levels.js");
+test("成交量分布：量能守恆、邊界、缺值與錯置不估算；估算版標示低精度並在強度中降權", () => {
+  const s = S0(), b = base(), ctx = E.prepare(b, s), tc = b.length - 1, L = { ...LV.DEFAULTS };
+  const vp = LV.volumeProfile(ctx, tc, L);
+  assert.ok(vp && vp.conserved, "分配後總量要等於原始總量"); assert.equal(vp.real, false); assert.equal(vp.precision, "low");
+  const sum = vp.bins.reduce((a, x) => a + x.v, 0); assert.ok(Math.abs(sum - vp.totalVolume) <= vp.bins.length, `${sum} vs ${vp.totalVolume}`);
+  const seg = b.slice(tc - L.vpBars + 1), lo = Math.min(...seg.map(x => x.l)), hi = Math.max(...seg.map(x => x.h));
+  for (const k of ["poc", "vah", "val"]) assert.ok(vp[k] >= lo - 1e-6 && vp[k] <= hi + 1e-6, `${k} ${vp[k]} 不在 ${lo}～${hi}`);
+  assert.ok(vp.val <= vp.poc && vp.poc <= vp.vah);
+  const b2 = base(); b2[tc - 3].v = null; assert.equal(LV.volumeProfile(E.prepare(b2, s), tc, L), null, "缺量不估算");
+  const b3 = base(); b3[tc - 3] = { ...b3[tc - 3], h: b3[tc - 3].l - 10 }; assert.equal(LV.volumeProfile(E.prepare(b3, s), tc, L), null, "高低價錯置不估算");
+  const b4 = base(); b4[tc - 2].v = -5; assert.equal(LV.volumeProfile(E.prepare(b4, s), tc, L), null, "負量不估算");
+  // 降權：只來自估算 POC 的區，獨立來源分數只有一般來源的一半
+  const Z = LV.analyze(ctx, tc, ctx.C[tc], s), zs = [...Z.supports, ...Z.resistances].filter(z => z.groups.length === 1);
+  for (const z of zs) { const full = 35 / 3; if (z.groups[0] === LV.GROUP_NAME.vp) assert.ok(Math.abs(z.strengthParts.indep - full * 0.5) < 0.02); else assert.ok(Math.abs(z.strengthParts.indep - full) < 0.02); }
+});
