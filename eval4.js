@@ -213,6 +213,53 @@ const Eval4 = (() => {
     if (F && F.structure && F.structure.available && F.structure.score === 0.5 && /突破/.test(F.structure.reason)) return { type: "反轉", why: "高低點結構初步轉強" };
     return { type: "無明確型態", why: "未出現突破、回測或反轉" };
   }
+  /** v4.3 三種情境劇本（回測／突破／反轉）：觸發、失效、進場區、停損、目標、淨風報比、狀態。
+   *  只用第 i 根（含）以前的資料；不加進總分，也不改變交易建議。狀態：已觸發／接近／未觸發／已失效／資料不足 */
+  function scenarios(ctx, i, TS, s, o = {}) {
+    const C = ctx.C, A = ctx.atr[i], bars = ctx.bars, P = isNum(o.P) ? o.P : C[i], BT = BTget();
+    if (!isNum(A) || !(A > 0) || !isNum(P)) return { available: false, why: "缺 ATR 或價格", list: [] };
+    const cs = s.costs || {}, mult = { TXF: 200, MXF: 50, TMF: 10 }[s.product] || 10, bufK = s.atr.stopMult, adj = bars[i].adj || 0;
+    const lv = cfgOf(s).levelSource === "zones" ? levelsForZones(ctx, i, P, s, o.zones) : levelsFor(ctx, i, P);
+    const core = (sup, res) => BT ? BT.planCore({ side: 1, entry: P, support: sup, resistance: res, atr: A, bufATR: bufK, costs: cs, mult }) : null;
+    const px = v => (isNum(v) ? Math.round(v - adj) : null), out = [];
+    const pk = (name, st, trig, inval, zone, pc, extra = {}) => out.push({ name, status: st, trigger: trig, invalidation: inval, entryZone: zone,
+      stop: pc && pc.ok ? px(pc.stop) : null, target: pc && pc.target != null ? px(pc.target) : null, targetSource: pc ? pc.targetSource : null, stopSource: pc ? pc.stopSource : null,
+      rrNet: pc ? pc.rrNet : null, stopATR: pc ? pc.stopATR : null, ...extra });
+    // 1. 回測：價格回到有效支撐區，守住後再上
+    if (lv.S) {
+      const lo = lv.S.p, hi = lv.S.hi ?? lv.S.p, inv = lo - bufK * A;
+      let touched = false; for (let j = i; j > i - 3 && j > 0; j--) if (bars[j].l <= hi + 0.25 * A) touched = true;
+      const st = C[i] < inv ? "已失效" : touched && C[i] >= lo ? "已觸發" : P - hi <= A ? "接近" : "未觸發";
+      pk("回測", st, `低點回到支撐區 ${px(lo)}～${px(hi)} 附近，收盤守在 ${px(lo)} 之上`, `收盤跌破 ${px(inv)}（支撐下緣 − ${bufK}×ATR）`, [px(lo), px(hi + 0.25 * A)], core(lo, lv.R ? lv.R.p : null));
+    } else pk("回測", "資料不足", "下方沒有有效支撐，無法定義回測", "—", null, null);
+    // 2. 突破：收盤站上有效壓力且量能放大，跌回壓力下緣即失效
+    {
+      const br = lv.brokenRes, R0 = br || lv.R;
+      if (R0) {
+        const lvl = R0.p, top = R0.hi ?? R0.p, va = ctx.volAvg && ctx.volAvg[i], v = bars[i].v, volOk = isNum(va) && isNum(v) ? v >= va : null;
+        const st = br ? (C[i] < lvl ? "已失效" : volOk === false ? "接近" : "已觸發") : top - P <= 0.5 * A ? "接近" : "未觸發";
+        const nextRes = br ? lv.R : (lv.R2 || null);
+        pk("突破", st, `收盤站上壓力${top !== lvl ? "區上緣" : ""} ${px(top)}${volOk == null ? "（量能資料不足）" : "，成交量 ≥ 20 日均量"}`, `突破後收盤跌回 ${px(lvl)} 以下`, [px(top), px(top + 0.5 * A)],
+          BT ? BT.planCore({ side: 1, entry: Math.max(P, top), support: lvl, resistance: nextRes ? nextRes.p : null, atr: A, bufATR: bufK, costs: cs, mult }) : null, { volumeConfirmed: volOk });
+      } else pk("突破", "資料不足", "上方沒有可用的壓力", "—", null, null);
+    }
+    // 3. 反轉：MACD 改善、扣抵有利、量價配合、結構轉強，至少 3 項，且評分從負分區回升
+    {
+      const osc = ctx.osc || [], ma = ctx.mas && ctx.mas[20], items = [
+        { name: "MACD 柱狀體連 2 日改善", ok: isNum(osc[i]) && isNum(osc[i - 1]) && isNum(osc[i - 2]) ? osc[i] > osc[i - 1] && osc[i - 1] > osc[i - 2] : null },
+        { name: "MA20 扣抵值低於現價（均線易上彎）", ok: isNum(C[i - 19]) && i >= 20 ? C[i - 19] < P : null },
+        { name: "上漲日量能 ≥ 20 日均量", ok: isNum(bars[i].v) && ctx.volAvg && isNum(ctx.volAvg[i]) ? C[i] > C[i - 1] && bars[i].v >= ctx.volAvg[i] : null },
+        { name: "高低點結構轉強（最近低點墊高）", ok: (() => { const ls = ctx.piv.ls.filter(p => p.confirmAt <= i).slice(-2); return ls.length < 2 ? null : ls[1].p > ls[0].p; })() } ];
+      let lo = Infinity; for (let k = 0; k <= 10; k++) if (isNum(TS[i - k])) lo = Math.min(lo, TS[i - k]);
+      const n = items.filter(x => x.ok === true).length, known = items.filter(x => x.ok != null).length, fromNeg = isNum(TS[i]) && lo <= -20 && TS[i] > lo;
+      const swing = ctx.piv.ls.filter(p => p.confirmAt <= i).slice(-1)[0], inv = swing ? swing.p : null;
+      const st = known < 3 ? "資料不足" : isNum(inv) && C[i] < inv ? "已失效" : fromNeg && n >= 3 ? "已觸發" : fromNeg && n >= 2 ? "接近" : "未觸發";
+      pk("反轉", st, `評分由負分區（10 日低點 ${isNum(lo) && isFinite(lo) ? r1(lo) : "—"}）回升，且下列 4 項至少 3 項成立（目前 ${n}/${known}）`, inv != null ? `收盤跌破最近波段低點 ${px(inv)}` : "沒有已確認的波段低點",
+        [px(P - 0.5 * A), px(P + 0.25 * A)], core(inv, lv.R ? lv.R.p : null), { checks: items });
+    }
+    const pri = { 已觸發: 0, 接近: 1, 未觸發: 2, 已失效: 3, 資料不足: 4 }, rel = [...out].sort((a, b) => pri[a.status] - pri[b.status])[0];
+    return { available: true, date: bars[i].d, list: out, relevant: rel && pri[rel.status] <= 1 ? rel.name : null, note: "情境劇本只描述條件，不加進評分、不改變交易建議；淨風報比扣來回成本；目標為 ATR 推估或順勢時會標示" };
+  }
   /** v4.3 候選品質模型研究：樣本內／樣本外、消融（拿掉一項）、敏感度（各權重 ±10）。
    *  標的：訊號日之後 h 日的收盤報酬（以訊號日 ATR 標準化）。只看第 i 根以前資料算分，未來報酬只用來評估。
    *  回傳的是「分數高低與後續報酬的關係」，不是勝率，也不證明可獲利。 */
@@ -437,7 +484,7 @@ const Eval4 = (() => {
     return { ...T, REG, Q, D, GATE, GSTOP, GTGT };
   }
 
-  return { BLOCKING_MISSING, DEFAULTS, LIMITS, cfgOf, validate, macdCand, weeklyCompleted, trendAt, trendSeries, lifecycle, regimeRaw, regimeSeries, levelsFor, tradeType, quality, qualityStudy, CAND_W,
+  return { BLOCKING_MISSING, DEFAULTS, LIMITS, cfgOf, validate, macdCand, weeklyCompleted, trendAt, trendSeries, lifecycle, regimeRaw, regimeSeries, levelsFor, tradeType, quality, qualityStudy, CAND_W, scenarios,
     reliability, marketRisk, decideFlat, decideHold, reentry, volumePatterns, series4, REGIME_DIR };
 })();
 if (typeof module !== "undefined") module.exports = Eval4;

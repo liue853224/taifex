@@ -1268,7 +1268,7 @@ const Engine = (() => {
         decision: posShort ? { signal: "空單持倉", reasons: ["策略只支援多單，不提供空單出場或新倉建議"], holding: true, side: "short", unsupported: true, formal: false }
           : posIn ? { ...hold, holding: true, side: "long" } : { ...flat, holding: false, side: null },
         volume: V4m.volumePatterns(ctx, tc), lots: { maxLossNT: maxLoss, perLotNT: perLot == null ? null : Math.round(perLot), allowed: allowLots },
-        stops: { technical: Q4.stop, atr: Q4.atrStop, structure: Q4.structureFail }, history: H4.slice(-60).map(p => ({ d: p.d, ts: TS[p.i], reg: REG[p.i] ? REG[p.i].state : null })) };
+        stops: { technical: Q4.stop, atr: Q4.atrStop, structure: Q4.structureFail }, scenarios: V4m.scenarios(ctx, ib, TS, s, { P, zones: result.levels && result.levels.zones && result.levels.zones.available ? result.levels.zones : undefined }), history: H4.slice(-60).map(p => ({ d: p.d, ts: TS[p.i], reg: REG[p.i] ? REG[p.i].state : null })) };
     } catch (e) { result.v4 = { error: String(e && e.message || e) }; }
 
     // 12c. 共用交易計畫（v4.1）：總覽、交易規劃與建議理由都引用這一份；單筆最大虧損不足 1 口時擋下正式買進

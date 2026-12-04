@@ -93,7 +93,7 @@ test("planCore：沒有有效支撐才用 ATR 備援；沒有壓力分順勢模�
   const b = BT.planCore({ ...base }); assert.equal(b.stopSource, "atr"); assert.equal(b.stop, 19600); assert.equal(b.targetSource, "trend"); assert.equal(b.target, null); assert.match(b.targetNote, /順勢/);
   assert.equal(BT.rrGate(b, 2), true, "順勢模式改看停損距離 2×ATR ≤ 3");
   const c = BT.planCore({ ...base, noTarget: "atr" }); assert.equal(c.targetSource, "atr"); assert.match(c.targetNote, /不是實際壓力/);
-  const d = BT.planCore({ ...base, resistance: 20050 }); assert.equal(d.targetSource, "trend", "壓力太近（< 0.5×ATR）不當目標");
+  const d = BT.planCore({ ...base, resistance: 20050 }); assert.equal(d.targetSource, "near", "壓力太近（< 0.5×ATR）不當目標"); assert.equal(d.target, null); assert.equal(BT.rrGate(d, 2), false);
   assert.equal(BT.planCore({ ...base, atr: 0 }).ok, false); assert.equal(BT.planCore({ ...base, entry: NaN }).ok, false);
 });
 test("即時計畫：新倉停損、目標取整，淨風報比 ≤ 毛風報比；持倉時唯一停損是已保存停損", () => {
@@ -116,4 +116,22 @@ test("候選品質：權重 35/20/30/15、只供研究、不影響決策；不�
   const q2 = V4.quality(ctx2, i, ser2.SC, 1, s); assert.equal(q1.candidate.score, q2.candidate.score, "第 i 天的分數不受之後資料影響");
   const st = V4.qualityStudy(ctx, ser.SC, s, { horizon: 5 });
   assert.ok(st.rows > 50); assert.equal(st.ablation.length, 4); assert.equal(st.sensitivity.length, 8); assert.ok("outOfSample" in st.candidate); assert.match(st.note, /不代表勝率/);
+});
+
+// ---------- P1-5 三種情境劇本 ----------
+test("情境劇本：回測／突破／反轉各有觸發、失效、進場區、停損、目標來源、淨風報比與狀態；不使用未來資料", () => {
+  const ST = ["已觸發", "接近", "未觸發", "已失效", "資料不足"];
+  for (const k of [520, 560, 600]) {
+    const b = BARS.slice(0, k).map(x => ({ ...x })), R = AT(b, S0()), sc = R.v4.scenarios;
+    assert.ok(sc.available); assert.deepEqual(sc.list.map(x => x.name), ["回測", "突破", "反轉"]);
+    for (const x of sc.list) { assert.ok(ST.includes(x.status), x.status); assert.ok("trigger" in x && "invalidation" in x && "rrNet" in x && "targetSource" in x);
+      if (x.stop != null && x.status !== "資料不足") assert.equal(x.stop, Math.round(x.stop)); }
+    assert.ok(sc.relevant == null || ["已觸發", "接近"].includes(sc.list.find(x => x.name === sc.relevant).status));
+  }
+  // 第 i 天的劇本不受之後資料影響（以 Eval4 直接計算比對）
+  const s = S0(), b = BARS.slice(0, 620), i = 580, ctx = E.prepare(b, s), ctx2 = E.prepare(b.slice(0, i + 1), s), BTm = require("../backtest.js");
+  const a1 = V4.scenarios(ctx, i, BTm.series(E, ctx).SC, s), a2 = V4.scenarios(ctx2, i, BTm.series(E, ctx2).SC, s);
+  assert.deepEqual(a1.list.map(x => [x.status, x.stop, x.target]), a2.list.map(x => [x.status, x.stop, x.target]));
+  // 不加進總分：決策分數與沒有劇本時相同（劇本只是附加輸出）
+  assert.match(AT(BARS.slice(0, 600), s).v4.scenarios.note, /不加進評分/);
 });

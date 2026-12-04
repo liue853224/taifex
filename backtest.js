@@ -80,6 +80,7 @@ const Backtest = (() => {
     if (isNum(o.support) && (E - o.support) * side > 0) { stop = o.support - side * buf; stopSource = "level"; } else { stop = E - side * fb; stopSource = "atr"; }
     let target = null, targetSource = null;
     if (isNum(o.resistance) && (o.resistance - E) * side >= (o.minTargetATR ?? 0.5) * A) { target = o.resistance; targetSource = "level"; }
+    else if (isNum(o.resistance) && (o.resistance - E) * side > 0) targetSource = "near";   // 有壓力但太近：不當目標，也不算順勢
     else if (o.noTarget === "atr") { target = E + side * (o.targetATR ?? 3) * A; targetSource = "atr"; }
     else targetSource = "trend";
     stop = roundPx(stop, side, "stop"); target = roundPx(target, side, "target");
@@ -88,7 +89,7 @@ const Backtest = (() => {
     const rrNet = target != null ? netRR({ side, entry: E, stop, target, mult, slip: c.slipPts, commission: c.commission, taxRate: c.taxRate }) : null;
     return { ok: risk > 0, side, entry: r2(E), stop, target, stopSource, targetSource, risk: r2(risk), stopATR: r2(risk / A), rr, rrNet,
       stopNote: stopSource === "atr" ? `沒有有效${side > 0 ? "支撐" : "壓力"}，以 ${o.fallbackATR ?? 2}×ATR 推估（備援）` : null,
-      targetNote: targetSource === "atr" ? `ATR 推估目標（${o.targetATR ?? 3}×ATR），不是實際${side > 0 ? "壓力" : "支撐"}` : targetSource === "trend" ? "沒有有效目標：順勢模式，不設目標價" : null };
+      targetNote: targetSource === "atr" ? `ATR 推估目標（${o.targetATR ?? 3}×ATR），不是實際${side > 0 ? "壓力" : "支撐"}` : targetSource === "trend" ? "沒有有效目標：順勢模式，不設目標價" : targetSource === "near" ? `${side > 0 ? "壓力" : "支撐"} ${o.resistance} 距離不到 ${o.minTargetATR ?? 0.5}×ATR，空間有限` : null };
   }
   /** 淨風報比是否過正式門檻；順勢模式（沒有目標）改看停損距離 ≤ maxStopATR */
   const rrGate = (pc, min, maxStopATR = 3) => !!pc && pc.ok && (pc.targetSource === "trend" ? isNum(pc.stopATR) && pc.stopATR <= maxStopATR : isNum(pc.rrNet) && pc.rrNet >= min);
