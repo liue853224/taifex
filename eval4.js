@@ -296,11 +296,11 @@ const Eval4 = (() => {
    *  標的：訊號日之後 h 日的收盤報酬（以訊號日 ATR 標準化）。只看第 i 根以前資料算分，未來報酬只用來評估。
    *  回傳的是「分數高低與後續報酬的關係」，不是勝率，也不證明可獲利。 */
   function qualityStudy(ctx, TS, s, o = {}) {
-    const h = o.horizon || 10, from = Math.max(o.from ?? 0, 60), to = Math.min(o.to ?? ctx.last, ctx.last - h), rows = [];
+    const h = o.horizon || 10, from = Math.max(o.from ?? 0, 60), to = Math.min(o.to ?? ctx.last, ctx.last - h), rows = []; let skip = 0;
     for (let i = from; i <= to; i++) {
-      if (!isNum(TS[i]) || !isNum(ctx.atr[i]) || !(ctx.atr[i] > 0)) continue;
+      if (!isNum(TS[i]) || !isNum(ctx.atr[i]) || !(ctx.atr[i] > 0)) { skip++; continue; }
       const q = quality(ctx, i, TS, 1, s), c = q.candidate; if (!c) continue;
-      const fwd = (ctx.C[i + h] - ctx.C[i]) / ctx.atr[i]; if (!isNum(fwd)) continue;
+      const fwd = (ctx.C[i + h] - ctx.C[i]) / ctx.atr[i]; if (!isNum(fwd)) { skip++; continue; }
       rows.push({ i, d: ctx.bars[i].d, fwd, cur: q.score, parts: Object.fromEntries(c.parts.map(x => [x.key, x.score])), ts: TS[i] });
     }
     const keys = Object.keys(CAND_W), score = (r, W) => { let n = 0, a = 0; for (const k of keys) { a += W[k]; if (isNum(r.parts[k])) n += r.parts[k] * W[k]; } return a ? 100 * n / a : null; };
@@ -311,11 +311,16 @@ const Eval4 = (() => {
     const evalW = (rs, f) => { const v = rs.map(r => ({ s: f(r), y: r.fwd })).filter(x => isNum(x.s)); if (v.length < 15) return { n: v.length, ic: null };
       const srt = [...v].sort((a, b) => a.s - b.s), k3 = Math.floor(v.length / 3), avg = a => r2(a.reduce((t, x) => t + x.y, 0) / a.length);
       return { n: v.length, ic: spearman(v.map(x => x.s), v.map(x => x.y)), top: avg(srt.slice(-k3)), bottom: avg(srt.slice(0, k3)), spread: r2(avg(srt.slice(-k3)) - avg(srt.slice(0, k3))) }; };
-    const cut = Math.floor(rows.length * (o.split ?? 0.6)), IS = rows.slice(0, cut), OOS = rows.slice(cut);
+    // v4.3.1 Purged Split：樣本內最後幾筆的「後續 h 日報酬」會跨進樣本外期間 → 剔除，避免資訊重疊
+    const cut = Math.floor(rows.length * (o.split ?? 0.6)), OOS = rows.slice(cut), oos0 = OOS.length ? OOS[0].i : Infinity;
+    const IS = rows.slice(0, cut).filter(r => r.i + h < oos0), purged = cut - IS.length;
     const both = f => ({ inSample: evalW(IS, f), outOfSample: evalW(OOS, f) });
     const ablation = keys.map(k => ({ drop: k, ...both(r => score(r, { ...CAND_W, [k]: 0 })) }));
     const sens = []; for (const k of keys) for (const dlt of [-10, 10]) { const W = { ...CAND_W, [k]: Math.max(0, CAND_W[k] + dlt) }; sens.push({ key: k, delta: dlt, ...both(r => score(r, W)) }); }
-    return { horizon: h, rows: rows.length, splitDate: OOS[0] ? OOS[0].d : null, weights: CAND_W, current: both(r => r.cur), candidate: both(r => score(r, CAND_W)), ablation, sensitivity: sens,
+    const span = a => (a.length ? [a[0].d, a[a.length - 1].d] : null);
+    return { horizon: h, rows: rows.length, splitDate: OOS[0] ? OOS[0].d : null, purged, samples: { inSample: IS.length, outOfSample: OOS.length },
+      periods: { inSample: span(IS), outOfSample: span(OOS) }, skipped: skip,
+      missingPolicy: "沒有趨勢評分、ATR 或後續報酬的日子整天略過；四項分數中缺少的項目以 0 分計（不重新正規化），與正式品質分數相同", weights: CAND_W, current: both(r => r.cur), candidate: both(r => score(r, CAND_W)), ablation, sensitivity: sens,
       note: "IC＝分數與後續 " + h + " 日報酬（ATR 單位）的等級相關；top／bottom＝分數前／後三分之一的平均後續報酬。樣本重疊（相鄰日的後續報酬互相重疊），統計顯著性偏高估。不代表勝率或獲利。" };
   }
   /** v4.3 候選進場品質權重（研究用） */
