@@ -122,20 +122,17 @@ details summary{cursor:pointer;color:var(--mut);font-size:14px;padding:6px 0}
 <div id="syncbar" class="card hide" role="alert"></div><div id="errs"></div>
 
 <div class="card" id="ovc">
-  <div class="ovhead"><div><div class="note">交易建議 <span class="tag" id="ov_model">—</span></div><div class="sugt fl" id="ov_sig">—</div></div><div class="ovpx"><div class="note">目前價格</div><b id="ov_px">—</b></div></div>
+  <div class="big"><div><div class="note" id="pname">尚未取得報價</div><div class="price" id="px">—</div></div><div class="chg" id="chg"></div></div>
+  <div class="note" id="ov_stat"></div>
+  <div class="ovhead" style="margin-top:10px"><div><div class="note">交易建議 <span class="tag" id="ov_model">—</span></div><div class="sugt fl" id="ov_sig">—</div></div></div>
   <ul class="ovwhy" id="ov_why"></ul>
   <table class="kv ov" id="ov_tab"></table>
-  <details><summary>更多：市場狀態、支撐壓力、目標與風報比</summary><table class="kv" id="ov_more"></table></details>
+  <table class="kv ov" id="ov_hold"></table>
+  <details><summary>更多：趨勢模型、市場風險</summary><table class="kv" id="ov_more"></table></details>
   <p class="note" id="ov_warn"></p>
 </div>
 <div class="card">
-  <div class="big"><div><div class="note" id="pname">尚未取得報價</div><div class="price" id="px">—</div></div><div class="chg" id="chg"></div></div>
-  <div class="meta" id="meta">取得報價中…</div>
-  <div class="grid">
-    <div>開盤<b id="o">—</b></div><div>最高<b id="h">—</b></div><div>最低<b id="l">—</b></div><div>昨收/參考<b id="r">—</b></div>
-    <div><span id="spl">加權現貨</span><b id="sp">—</b></div><div><span id="bsl">基差</span><b id="bs">—</b></div><div>買/賣<b id="ba">—</b></div><div>成交量<b id="vo">—</b></div>
-  </div>
-  <h3 style="margin-top:14px">台指期 K 線與多空評分</h3>
+  <h3>台指期 K 線與多空評分</h3>
   <div class="seg" id="krange"><button data-n="60" class="on">60 日</button><button data-n="120">120 日</button><label class="chk2" style="margin-left:auto"><input type="checkbox" id="kscore" checked> 疊加評分</label></div>
   <div class="fig" id="kfig" style="height:340px"><svg id="kchart" role="img" aria-label="台指期近 60 日 K 線、均線與成交量"></svg></div>
   <details id="sdet" style="margin-top:10px"><summary><b>加權指數 K 線</b></summary>
@@ -143,6 +140,18 @@ details summary{cursor:pointer;color:var(--mut);font-size:14px;padding:6px 0}
   <table class="kv" id="sinfo"></table>
   <p class="note" id="sinfo_n"></p></details>
   <div class="row2"><p class="note" id="cnote"></p></div>
+  <table class="kv ov" id="ov_sr"></table>
+  <details id="qdet"><summary>報價明細（開高低、現貨、基差、成交量）</summary>
+  <div class="meta" id="meta">取得報價中…</div>
+  <div class="grid">
+    <div>開盤<b id="o">—</b></div><div>最高<b id="h">—</b></div><div>最低<b id="l">—</b></div><div>昨收/參考<b id="r">—</b></div>
+    <div><span id="spl">加權現貨</span><b id="sp">—</b></div><div><span id="bsl">基差</span><b id="bs">—</b></div><div>買/賣<b id="ba">—</b></div><div>成交量<b id="vo">—</b></div>
+  </div></details>
+</div>
+<div class="card" id="ov_plan">
+  <h3>情境與每口風險</h3>
+  <div id="ov_scn"></div>
+  <table class="kv ov" id="ov_risk"></table>
 </div>
 
 <div class="card">
@@ -844,34 +853,42 @@ function decisionNow(){   // 總覽與交易規劃共用 R.plan（引擎產生�
 function renderV4(){
  const v=R.v4||{},d=decisionNow(),Q4=v.quality||{},rg=v.regime||{},tr=v.trend||{},P=R.plan||{},g=R.scoreStrategy||{};
  $("ov_model").textContent=d.model;$("ov_sig").textContent=d.sig;$("ov_sig").className="sugt "+(SIGCLS[d.sig]||"fl");
- $("ov_px").textContent=fmt(R.price);
+ // 1. 價格／時間／狀態（價格與漲跌由 renderQuote 寫在上方；這裡補資料時間與可信度）
+ {const rl=v.reliability,stt=[P.dataTime?`資料時間 ${P.dataTime}`:null,P.basis==="live"?"盤中暫時":"收盤確認",rl?`資料${rl.level}`:null].filter(Boolean);
+  $("ov_stat").textContent=stt.join("｜");$("ov_stat").className="note"+(rl&&rl.level!=="可信"?" warn":"");}
  const w=$("ov_why");w.innerHTML="";for(const x of d.why.slice(0,3)){const li=document.createElement("li");li.textContent=short(x);li.title=x;w.append(li);}
  {const j=R.scoreStrategy&&R.scoreStrategy.jump;if(j&&j.hit){const li=el("li",{class:"warn",text:`提醒：評分快速回升（${j.days} 日 ${sgn(j.from)}${fmt(j.from,1)} → ${sgn(j.to)}${fmt(j.to,1)}，+${fmt(j.delta,1)}），尚未達進場門檻，不是買進訊號`});w.append(li);}}
  const t=$("ov_tab");t.innerHTML="";const tc=x=>x==null?"":x>=20?"up":x<=-20?"dn":"fl";
- // 1. 持倉狀態
- const cp=typeof curPos==="function"?curPos():null;
- if(P.position==="flat")kv(t,"持倉","空手");
- else kv(t,"持倉",`${P.position==="long"?"多單":"空單"} ${cp?cp.lots+" 口 @ "+fmt(cp.avg):""}${R.position&&R.position.pnlPts!=null?`，損益 ${sgn(R.position.pnlPts)}${fmt(R.position.pnlPts)} 點`:""}${P.position==="short"?"（策略只支援多單，只顯示已保存資訊）":""}`,P.position==="short"?"warn":P.position==="long"?"up":"");
- // 2. 評分與資料時間（收盤與盤中分開）
+ // 2. 評分（收盤與盤中分開）、進場品質、市場狀態
  kv(t,"收盤評分",g.closeScore==null?"未知":`${sgn(g.closeScore)}${fmt(g.closeScore,1)}（${g.closeDate}）${P.basis==="close"?"← 用於判斷":""}`,tc(g.closeScore));
- if(g.liveScore!=null)kv(t,"盤中評分",`${sgn(g.liveScore)}${fmt(g.liveScore,1)}（${P.basis==="live"?P.dataTime:"即時報價"}）${P.basis==="live"?"← 用於判斷：盤中暫時訊號，未經日線回測驗證":"僅供觀察"}`,P.basis==="live"?"warn":tc(g.liveScore));
- // 3. 停損：空手＝新倉參考停損；持倉＝已保存停損
- const st=P.stop||{};
- if(P.position==="flat")kv(t,"新倉參考停損",st.price==null?`未知（${(st.name||"").replace(/（.*/,"")}無法計算）`:`${fmt(st.price)}（${(st.name||"").replace(/（.*/,"")}）`,st.price==null?"warn":"");
- else{kv(t,"已保存停損",st.price==null?"未設定（請到「我的部位」設定）":`${fmt(st.price)}${st.sinceKnown?"（"+new Date(st.since).toLocaleString("zh-TW")+" 起生效）":"（生效時間未記錄：歷史觸發無法確認）"}`,st.price==null||!st.sinceKnown?"warn":"");
-  if(P.stopAdjust)kv(t,"停損調整建議",`${fmt(P.stopAdjust.price)}：${P.stopAdjust.why}`,"warn");}
- // 4. 口數（有設定風險預算時）
- if(P.position==="flat"&&P.budgetNT!=null)kv(t,"允許口數",`${P.lotsText}（單筆最大虧損 ${fmt(P.budgetNT)} 元，每口預估 ${P.perLotNT==null?"—":fmt(P.perLotNT)+" 元"}）`,P.blocks&&P.blocks.length?"warn":"");
- kv(t,"資料可信度",v.reliability?v.reliability.level:"未知",v.reliability&&v.reliability.level!=="可信"?"warn":"");
+ if(g.liveScore!=null)kv(t,"盤中評分",`${sgn(g.liveScore)}${fmt(g.liveScore,1)}${P.basis==="live"?"（← 用於判斷，收盤後才確認）":"（僅供觀察）"}`,P.basis==="live"?"warn":tc(g.liveScore));
+ if(Q4.score!=null)kv(t,"進場品質",`${fmt(Q4.score,0)}（${Q4.grade}${Q4.type&&Q4.type!=="無明確型態"?"，"+Q4.type:""}）`);
+ kv(t,"市場狀態",rg.state?`${rg.state}${rg.pending?`（可能轉為${rg.pending.state}）`:""}`:"未知",rg.dir>0?"up":rg.dir<0?"dn":"fl");
+ // 3. 實際持倉與唯一有效停損（只有「我的部位」手動確認的成交才算）
+ const h=$("ov_hold");h.innerHTML="";const cp=typeof curPos==="function"?curPos():null,st=P.stop||{};
+ if(P.position==="flat")kv(h,"實際持倉","空手");
+ else{kv(h,"實際持倉",`${P.position==="long"?"多單":"空單"} ${cp?cp.lots+" 口 @ "+fmt(cp.avg):""}${R.position&&R.position.pnlPts!=null?`，損益 ${sgn(R.position.pnlPts)}${fmt(R.position.pnlPts)} 點`:""}${P.position==="short"?"（策略只支援多單）":""}`,P.position==="short"?"warn":P.position==="long"?"up":"");
+  kv(h,"有效停損",st.price==null?"未設定（請到「我的部位」設定）":`${fmt(st.price)}${st.sinceKnown?"（"+new Date(st.since).toLocaleString("zh-TW",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})+" 起）":"（生效時間未記錄）"}`,st.price==null||!st.sinceKnown?"warn":"");
+  if(g.stopStatus&&g.stopStatus.status!=="notHit")kv(h,"停損狀態",`${g.stopStatus.label}${g.stopStatus.status==="hit"||g.stopStatus.status==="possible"?"（提醒，不代表已成交）":g.stopStatus.notes&&g.stopStatus.notes[0]?"："+short(g.stopStatus.notes[0],30):""}`,"warn");
+  if(P.stopAdjust)kv(h,"停損調整建議",`${fmt(P.stopAdjust.price)}（按「採用」才會更新）`,"warn");}
+ // 4. K 線下方：有效支撐壓力
+ {const sr=$("ov_sr");sr.innerHTML="";const nv=nearestValid(),av=R.levels&&R.levels.zones&&R.levels.zones.available;
+  kv(sr,"有效壓力",nv.res?zTxt(nv.res):av?"上方沒有有效壓力區":"未知",nv.res?"up":"");if(nv.cur)kv(sr,"現價所在區",zTxt(nv.cur),"warn");
+  kv(sr,"有效支撐",nv.sup?zTxt(nv.sup):av?"下方沒有有效支撐區":"未知",nv.sup?"dn":"");}
+ // 5. 相關情境（只顯示已觸發或接近的一個；完整三種在「交易規劃」）
+ {const box=$("ov_scn");box.innerHTML="";const sc=v.scenarios;
+  if(sc&&sc.available&&sc.relevant){const x=sc.list.find(y=>y.name===sc.relevant);box.append(el("div",{class:"note",text:`相關情境：${x.name}（${x.status}）`}),el("div",{class:"note",text:`觸發：${x.trigger}；失效：${x.invalidation}`}));}
+  else box.append(el("div",{class:"note",text:"目前沒有已觸發或接近的情境（回測／突破／反轉）"}));}
+ // 6. 每口風險與淨風報比（空手時；持倉看上方有效停損）
+ {const rk=$("ov_risk");rk.innerHTML="";
+  if(P.position==="flat"){kv(rk,"新倉參考停損",st.price==null?`未知（${(st.name||"").replace(/（.*/,"")}無法計算）`:`${fmt(st.price)}（${(st.name||"").replace(/（.*/,"")}）`,st.price==null?"warn":"");
+   kv(rk,"目標",P.target==null?P.targetNote:fmt(P.target));
+   kv(rk,"淨風報比",P.rr==null?"—":`1 : ${fmt(P.rrNet??P.rr,2)}${P.rrGate?"":"（僅供參考）"}`,P.rrGate&&P.rr!=null&&(P.rrNet??P.rr)<P.rrMin?"warn":"");
+   kv(rk,"每口預估停損損失",P.perLotNT==null?"—":`${fmt(P.perLotNT)} 元${P.budgetNT!=null?`；允許 ${P.lotsText}`:""}`,P.blocks&&P.blocks.length?"warn":"");}
+  else kv(rk,"每口風險","持倉中：以有效停損計算，見「我的部位」");}
  const m=$("ov_more");m.innerHTML="";
  kv(m,"趨勢評分（模型）",tr.score==null?"未知":`${sgn(tr.score)}${fmt(tr.score,1)}（${tr.label}${v.trendModel==="v4c"?"，候選模型":""}）`,tc(tr.score));
- kv(m,"市場狀態",rg.state?`${rg.state}${rg.pending?`（可能轉為${rg.pending.state}）`:""}`:"未知",rg.dir>0?"up":rg.dir<0?"dn":"fl");
  kv(m,"市場風險",v.risk?(v.risk.label||v.risk.level):"未知",v.risk&&v.risk.level==="高"?"warn":"");
- {const nv=nearestValid(),av=R.levels&&R.levels.zones&&R.levels.zones.available;
-  kv(m,"有效支撐",nv.sup?zTxt(nv.sup):av?"下方沒有有效支撐區":"未知",nv.sup?"dn":"");kv(m,"有效壓力",nv.res?zTxt(nv.res):av?"上方沒有有效壓力區":"未知",nv.res?"up":"");
-  if(nv.cur)kv(m,"現價所在區",zTxt(nv.cur),"warn");}
- if(P.position==="flat"){kv(m,"目標價",P.target==null?P.targetNote:fmt(P.target));
-  kv(m,"淨風報比",P.rr==null?"未知":`1 : ${fmt(P.rrNet??P.rr,2)}${P.rrGate?"":"（僅供參考）"}`,P.rrGate&&P.rr!=null&&(P.rrNet??P.rr)<P.rrMin?"warn":"");}
  const warn=[];if(v.error)warn.push("評價計算失敗："+v.error);if(tr.comparable===false)warn.push(`覆蓋率 ${tr.coverage}% 與近 20 日（${tr.coverageMedian20}%）不同，分數不宜直接比較`);
  $("ov_warn").textContent=warn.join("；");$("ov_warn").className="note"+(warn.length?" warn":"");
  // 交易規劃（同一份交易計畫）
