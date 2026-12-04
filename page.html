@@ -707,6 +707,7 @@ function psRender(){
   kv(t,"初始停損",st.initial==null?"未設定":fmt(st.initial)+(st.method==="atr"?`（ATR ${fmt(st.atr,1)} × ${st.atrMult}）`:st.method==="manual"?"（手動）":""));
   kv(t,"目前停損（已保存）",st.current==null?"未設定":fmt(st.current));
   if(st.current!=null)kv(t,"停損生效時間",st.currentSince?new Date(st.currentSince).toLocaleString("zh-TW"):"未記錄：歷史觸發無法確認（按「修改」補填）",st.currentSince?"":"warn");
+  {const lg=Positions.stopLog(p);if(lg.length>1)kv(t,"停損異動",lg.slice(-5).map(x=>`${fmt(x.price)}：${new Date(x.since).toLocaleString("zh-TW",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}～${x.until?new Date(x.until).toLocaleString("zh-TW",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}):"現在"}`).join("；"));}
   kv(t,"最後修改",new Date(p.updatedAt).toLocaleString("zh-TW")+(p.paramsVersion?`（建立時參數 ${pvS(p.paramsVersion)}）`:""));
   if(p.needsReview)kv(t,"需要確認",p.needsReview,"warn");if(p.stopReview)kv(t,"停損",p.stopReview,"warn");
   if(R&&R.plan&&R.plan.stopAdjust)kv(t,"停損調整建議",`${fmt(R.plan.stopAdjust.price)}（${R.plan.stopAdjust.why}）`,"warn");
@@ -1510,7 +1511,7 @@ function renderStrategies(){
  kv(t,"進場資格",g.eligibility.ok?"合格":g.eligibility.blocks.length?"不合格："+g.eligibility.blocks.join("、"):"評分未達標",g.eligibility.ok?"up":g.eligibility.blocks.length?"warn":"fl");
  kv(t,"驗證狀態",g.validation,g.basis==="live"?"warn":"");box.append(t);
  sec("② 你的實際持倉");t=el("table",{class:"zt"});
- if(R.position&&R.position.side==="long"&&g.actualStop){const ps=g.actualStop;kv(t,"多單",`均價 ${fmt(R.position.avg)}，${R.position.lots} 口${ps.entryDate?`，${ps.entryDate} 進場`:""}`);kv(t,"停損",ps.current==null?"無法計算："+ps.atrSource:`${fmt(ps.current)}（${ps.atrSource}）`,ps.current==null?"warn":"");
+ if(R.position&&R.position.side==="long"&&g.actualStop){const ps=g.actualStop;kv(t,"多單",`均價 ${fmt(R.position.avg)}，${R.position.lots} 口${ps.entryDate?`，${ps.entryDate} 進場`:""}`);kv(t,"停損",ps.current==null?"無法計算："+ps.atrSource:`${fmt(ps.current)}（${ps.atrSource}）`,ps.current==null?"warn":"");if(g.stopStatus){const ss=g.stopStatus;kv(t,"停損狀態",ss.label+(ss.why?"："+ss.why:ss.notes&&ss.notes.length?"："+ss.notes[0]:"")+(ss.status==="hit"||ss.status==="possible"?"（只是提醒，不代表已成交）":""),ss.status==="notHit"?"":"warn");}
   const cp=g.crossPosition;if(cp)kv(t,"負轉正出場線",cp.missing?"缺進場評分，改用一般出場門檻":cp.reached?`已回到 ${g.exit} 以上，改用一般出場門檻`:`評分跌破 ${fmt(cp.line,1)} 出場（${cp.known?`進場後收盤評分還沒回到 ${g.exit}`:`進場後還沒有收盤評分，回到 ${g.exit} 以上後改用一般門檻`}）`,cp.missing?"warn":"");
   // 只提醒：浮盈與上方壓力（不是停利訊號，出場仍依評分）
   {const A=g.atr,pnl=R.position.pnlPts,px=R.position.avg+pnl,nv=nearestValid(),av=R.levels&&R.levels.zones&&R.levels.zones.available,ax=v=>A?`，約 ${fmt(v/A,1)}×ATR`:"";
