@@ -189,3 +189,42 @@ test("加碼檢查：停損不放寬、跳空、保證金、風險 %、單筆最
   // 整筆風險以加碼後總口數重算：均價 20150、停損 20100 → 50 點 × 10 × 2 口 ＋ 成本
   assert.ok(ok.riskNT >= 1000 && ok.riskNT < 1200, String(ok.riskNT));
 });
+
+// ---------- 驗收補充：跨午夜夜盤、缺值、盤中未完成 K ----------
+test("跨午夜：前一晚夜盤（22:00）才設的停損，當天全日 K 越過 → 可能觸及；隔天整根越過 → 已確認", () => {
+  const b = base(), P = b.at(-1).c, lo = Math.min(...b.slice(585).map(x => x.l)), sp = lo - 100;
+  b[595].l = sp - 50; b[597].l = sp - 50;
+  const since = T(b[594].d, "22:00");   // 屬於 b[595] 這根全日 K（前一交易日 15:00 起）
+  const R = AT(b, S0(), { position: { side: "long", avg: P, lots: 1, date: b[590].d, stopCurrent: sp, stopSince: since } });
+  assert.equal(R.scoreStrategy.stopStatus.status, "hit", "b[597] 整根都在停損生效後");
+  const b2 = base(); b2[595].l = sp - 50;
+  const R2 = AT(b2, S0(), { position: { side: "long", avg: P, lots: 1, date: b2[590].d, stopCurrent: sp, stopSince: since } });
+  assert.equal(R2.scoreStrategy.stopStatus.status, "possible", "停損在 b[595] 期間（夜盤）才生效，K 棒無法判斷先後");
+});
+test("缺最低價的日子 → 資料不足，不推測；NaN 停損不檢查", () => {
+  const b = base(), P = b.at(-1).c, lo = Math.min(...b.slice(585).map(x => x.l)), sp = lo - 100; b[594].l = NaN;
+  const R = AT(b, S0(), { position: { side: "long", avg: P, lots: 1, date: b[590].d, stopCurrent: sp, stopSince: T(b[590].d, "10:00") } });
+  assert.ok(["insufficient", "notHit"].includes(R.scoreStrategy.stopStatus.status));
+  assert.notEqual(R.scoreStrategy.stopStatus.status, "hit");
+  const R2 = AT(base(), S0(), { position: { side: "long", avg: P, lots: 1, date: b[590].d, stopCurrent: NaN, stopSince: T(b[590].d, "10:00") } });
+  assert.ok(!R2.advice.conditions.some(c => c.key === "stopHit"));
+});
+test("盤中未完成 K：今日盤中低點越過停損 → 已確認（官方報價）；回測與即時共用停損取整", () => {
+  const b = base(), last = b.at(-1), P = last.c, sp = Math.min(...b.slice(585).map(x => x.l)) - 100;
+  const d = E.addDays(last.d, last.d && new Date(last.d + "T00:00:00Z").getUTCDay() === 5 ? 3 : 1);
+  const q = { price: sp + 300, low: sp - 20, high: sp + 400, open: sp + 200, ref: P, date: d.replace(/-/g, ""), time: "100000", symbol: "TXFL6-F", volume: 1000 };
+  const R = E.analyze({ bars: b, settings: S0(), ohlc: true, historyComplete: true, quote: q, session: "day", now: Date.parse(d + "T10:00:30+08:00"),
+    position: { side: "long", avg: P, lots: 1, date: b[590].d, stopCurrent: sp, stopSince: T(b[590].d, "10:00") } });
+  assert.equal(R.scoreStrategy.stopStatus.status, "hit"); assert.match(R.scoreStrategy.stopStatus.why || "", /今日盤中/);
+  assert.equal(BT.trailStop(100, 250.7, 10, 3), 220); assert.equal(BT.trailStop(230, 250.7, 10, 3), 230, "移動停損只收緊");
+});
+test("跨模組一致：交易計畫的技術停損＝進場品質停損；淨風報比的正式門檻與 rrGate 一致；NaN/Infinity 不產生數值", () => {
+  for (const k of [540, 580, 600]) {
+    const R = AT(BARS.slice(0, k), S0()), P = R.plan, Q = R.v4.quality;
+    const tech = P.stop.alternatives.find(a => a.key === "tech"); if (tech && Q.stop != null) assert.equal(tech.price, Q.stop);
+    for (const v of [P.rr, P.rrNet, P.target, P.stop.price, P.perLotNT]) assert.ok(v == null || Number.isFinite(v), String(v));
+    if (Q.rrMethod === "target" && Q.rrNet != null) assert.ok(Q.rrNet <= Q.rr + 1e-9);
+  }
+  assert.equal(BT.planCore({ side: 1, entry: Infinity, atr: 10 }).ok, false);
+  assert.equal(BT.netRR({ side: 1, entry: 100, stop: 90, target: Infinity }), null);
+});

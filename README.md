@@ -18,3 +18,12 @@ sh tests/run.sh      # 會先執行 build.py，再跑全部測試
 ## 部署
 推送到 `main` 會觸發 Cloudflare Workers Builds，執行 `npx wrangler deploy`（設定見 `wrangler.jsonc`）。
 祕密 `DISCORD_WEBHOOK`、`ALERT_KEY` 只在 Cloudflare 儀表板設定。
+
+## v4.3 變更摘要
+- 回測帳務：減碼已實現損益計入整筆交易淨損益；成交帳本（entry/add/roll/reduce/exit）；未實現損益另列；帳務與資金變化核對。
+- 停損：保存每次停損的價格、生效與失效時間（異動紀錄）；逐段檢查；狀態分為尚未觸及／已確認觸及／可能觸及／資料不足；觸發只是提醒，不改動持倉。
+- 交易計畫共用核心（Backtest.planCore／roundPx／netRR／rrGate）：停損、目標取到跳動單位（保守方向）；正式門檻用淨風報比；目標來源分有效壓力／ATR 推估／順勢／壓力太近。
+- 候選進場品質模型（研究用，Eval4.qualityStudy）與三種情境劇本（Eval4.scenarios），都不加進評分。
+- 成交量分布：量能守恆與資料檢查，日 K 估算版降權（levels.vpEstWeight，預設 0.5）。
+- 報價核對：允許使用（設定）與已核對（時間、合約、時段、日期）分開；交易日曆標示為推估。
+- 加碼：Backtest.addOnCheck 共用（停損不放寬、跳空、保證金、風險 %、單筆最大虧損），任一不符就取消。
