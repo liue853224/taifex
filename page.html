@@ -88,7 +88,8 @@ input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid #
 .tag{display:inline-block;font-size:11px;padding:1px 6px;border-radius:6px;border:1px solid var(--line);color:var(--mut);margin-left:6px;vertical-align:middle;font-weight:500}
 .cov{height:6px;border-radius:3px;background:var(--line);margin-top:6px;overflow:hidden}.cov i{display:block;height:100%;background:var(--ink)}
 .ccinfo{margin:2px 0 12px;padding:8px 10px;border-radius:10px;background:var(--bg);font-size:13px}.cch{font-weight:700;margin-bottom:6px}.ccg{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px 10px}.ccg span{display:block;color:var(--mut);font-size:11px}.ccg b{font-variant-numeric:tabular-nums}@media(max-width:520px){.ccg{grid-template-columns:repeat(4,minmax(0,1fr));font-size:12px}}
-.fig{position:relative;height:320px;margin-top:4px;color:var(--ink)}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.fig{position:relative;height:320px;margin-top:4px;color:var(--ink)}
+.navb{display:flex;justify-content:flex-end;gap:6px;margin:4px 0 2px}.navb button{min-width:38px;min-height:32px;padding:0 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font-size:14px;line-height:1;cursor:pointer}.navb button:active{background:var(--bg)}.navb .sp{width:8px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
 .fig.sm{height:240px}
 @media(max-width:520px){.fig{height:260px}.fig.sm{height:220px}}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mut);margin-top:8px}
@@ -954,7 +955,8 @@ function candleChart(svg,rows,o){
  svg.innerHTML=g;
  yHover(svg,[{x0:L,x1:W-RP,y0:T0,y1:T0+PH,lo,hi},{x0:L,x1:W-RP,y0:vy0-VH,y1:vy0,lo:0,hi:vmax,f:o.volFmt},SC?{x0:L,x1:W-RP,y0:vy0+SG,y1:vy0+SG+SH,lo:-100,hi:100,f:v=>`${sgn(v)}${fmt(v,1)}`}:null]);
  // 點選（或在圖上滑動）某一天：十字線＋下方顯示當天 K 棒與成交量；每次自動更新後保留選取的日期
- svg._cc={rows,N,x,y,L,RP,W,T0,Hh,B0,bw,ma:o.ma,volLabel:o.volLabel,volFmt:o.volFmt,score:SC};
+ svg._cc={rows,N,x,y,L,RP,W,T0,Hh,B0,bw,ma:o.ma,volLabel:o.volLabel,volFmt:o.volFmt,score:SC};svg._yStart=rows[N-1].c;
+ chartNav(svg,d=>{const c=svg._cc;if(!c)return;let k=c.rows.findIndex(r=>r.d===svg._sel);k=k<0?c.N-1:Math.max(0,Math.min(c.N-1,k+d));svg._sel=c.rows[k].d;ccSel(svg);});
  if(!svg._ccBound){svg._ccBound=1;svg.style.touchAction="pan-y";
   const pick=ev=>{const c=svg._cc;if(!c)return;const r=svg.getBoundingClientRect(),px=ev.clientX-r.left;const k=Math.max(0,Math.min(c.N-1,Math.floor((px-c.L)/c.bw)));svg._sel=c.rows[k].d;ccSel(svg);};
   svg.addEventListener("pointerdown",e=>{svg._drag=1;pick(e);});svg.addEventListener("pointermove",e=>{if(svg._drag||e.pointerType==="mouse")pick(e);});
@@ -966,7 +968,7 @@ function ccSel(svg){
  const c=svg._cc;if(!c)return;let k=c.rows.findIndex(r=>r.d===svg._sel);if(k<0)k=c.N-1;const r=c.rows[k],p=c.rows[k-1];
  const ns="http://www.w3.org/2000/svg";let ln=svg.querySelector(".cc-x");if(!ln){ln=document.createElementNS(ns,"line");ln.setAttribute("class","cc-x");ln.setAttribute("stroke","var(--mut)");ln.setAttribute("stroke-dasharray","3 3");ln.setAttribute("pointer-events","none");svg.append(ln);}
  const X=c.x(k).toFixed(1);ln.setAttribute("x1",X);ln.setAttribute("x2",X);ln.setAttribute("y1",c.T0);ln.setAttribute("y2",c.Hh-c.B0);ln.style.display=svg._sel?"":"none";
- const fig=svg.parentElement;let box=fig.nextElementSibling;if(!box||!box.classList.contains("ccinfo")){box=el("div",{class:"ccinfo"});fig.after(box);}
+ const fig=svg.parentElement;let box=fig.nextElementSibling;if(box&&box.classList.contains("navb"))box=box.nextElementSibling;if(!box||!box.classList.contains("ccinfo")){box=el("div",{class:"ccinfo"});afterFig(fig,box);}
  const pc=p&&p.c!=null?p.c:null,ch=r.c!=null&&pc!=null?r.c-pc:null,cls2=v=>v==null?"":v>0?"up":v<0?"dn":"fl";
  const ma=c.ma.map(([n,col,a])=>a[k]==null?null:`${n} ${fmt(a[k])}`).filter(Boolean).join("　");
  const vch=r.v&&r.pv?r.v/r.pv*100-100:null;
@@ -1245,6 +1247,7 @@ function drawDed(){
  s.innerHTML=out;yHover(s,[{x0:8,x1:W-RP-8,y0:10,y1:Hh-20,lo,hi,side:"left"}]);
  // 點選或滑過某一天：實際日顯示當天均線、方向與扣抵值；預估日顯示假設收盤下的推演
  s._dc={nA,nF,N,x,W,RP,Hh,items};
+ chartNav(s,d=>{const c=s._dc;if(!c)return;s._sel=s._sel==null?0:Math.max(-(c.nA-1),Math.min(c.nF,s._sel+d));dkSel();});
  if(!s._dcBound){s._dcBound=1;s.style.touchAction="pan-y";
   const pick=ev=>{const c=s._dc;if(!c)return;const r=s.getBoundingClientRect(),px=ev.clientX-r.left,st=(c.W-c.RP-16)/(c.N-1);s._sel=Math.max(0,Math.min(c.N-1,Math.round((px-8)/st)))-(c.nA-1);dkSel();};
   s.addEventListener("pointerdown",e=>{s._drag=1;pick(e);});s.addEventListener("pointermove",e=>{if(s._drag||e.pointerType==="mouse")pick(e);});
@@ -1264,7 +1267,7 @@ function dkSel(){
  let off=s._sel==null?0:Math.max(-(c.nA-1),Math.min(c.nF,s._sel));
  const ns="http://www.w3.org/2000/svg";let ln=s.querySelector(".dk-x");if(!ln){ln=document.createElementNS(ns,"line");ln.setAttribute("class","dk-x");ln.setAttribute("stroke","var(--mut)");ln.setAttribute("stroke-dasharray","3 3");ln.setAttribute("pointer-events","none");s.append(ln);}
  const X=c.x(c.nA-1+off).toFixed(1);ln.setAttribute("x1",X);ln.setAttribute("x2",X);ln.setAttribute("y1",6);ln.setAttribute("y2",c.Hh-18);ln.style.display=s._sel==null?"none":"";
- let box=$("dkinfo");if(!box){box=el("div",{class:"ccinfo",id:"dkinfo"});$("dfig").after(box);}
+ let box=$("dkinfo");if(!box){box=el("div",{class:"ccinfo",id:"dkinfo"});afterFig($("dfig"),box);}
  const fut=off>0,i=n-1+off,a=!fut&&Z.adj?Z.adj[i]||0:0,P=v=>v==null?null:v-a,c2=v=>v==null?"":v>0?"up":v<0?"dn":"fl";
  const date=fut?c.items[0].rows[off-1].date:Z.dates[i],px=fut?c.items[0].rows[off-1].price:P(Z.close[i]);
  box.innerHTML="";box.append(el("div",{class:"cch",text:fut?`${date}（預估第 ${off} 日，假設收盤 ${fmt(px)}）`:`${date}${i===n-1&&Z.partialLast?"（盤中，尚未收盤）":""}　收盤 ${fmt(px)}${s._sel==null?"　今天；點圖上任一天可查看":""}`}));
@@ -1308,7 +1311,8 @@ function drawMain(){
  $("legend").innerHTML=`<span data-k="c"><i style="background:var(--ink)"></i>收盤${Z.partialLast?"（空心點＝未收盤）":""}</span>${[5,10,20,60].map(k=>`<span data-k="ma${k}"><i style="background:${MAC[k]}"></i>MA${k}</span>`).join("")}<span data-k="boll"><i style="border-top:1px dashed var(--mut);height:0"></i>布林上下軌</span><span data-k="dif"><i style="background:var(--ink)"></i>DIF</span><span data-k="sig"><i style="background:#e8590c"></i>MACD 訊號線</span><span data-k="hist"><i style="background:var(--up)"></i>柱狀體</span>`;
  $("legend").querySelectorAll("[data-k]").forEach(e=>{e.style.cursor="pointer";tcBind(e,e.dataset.k);});
  // 點選或滑過某一天：十字線＋下方顯示當天的收盤、均線、布林、MACD；重畫時保留選取的日期
- s._tc={st,n,N,x,W,RP,Hh,pH,y,ym,Z};
+ s._tc={st,n,N,x,W,RP,Hh,pH,y,ym,Z};s._yStart=Z.close[n-1];
+ chartNav(s,d=>{const c=s._tc;if(!c)return;let i=c.Z.dates.indexOf(s._sel);i=i<c.st?c.n-1:Math.max(c.st,Math.min(c.n-1,i+d));s._sel=c.Z.dates[i];tcSel();});
  yHover(s,[{x0:0,x1:W-RP,y0:8,y1:pH-8,lo,hi},Z.macdOk?{x0:0,x1:W-RP,y0:ym(mx),y1:ym(-mx),lo:-mx,hi:mx,f:v=>fmt(v,1)}:null]);
  if(!s._tcBound){s._tcBound=1;s.style.touchAction="pan-y";
   const pick=ev=>{const c=s._tc;if(!c)return;const r=s.getBoundingClientRect(),px=ev.clientX-r.left;if(px>c.W-c.RP+2)return;const k=Math.max(0,Math.min(c.N-1,Math.floor(px/((c.W-c.RP)/c.N))));s._sel=c.Z.dates[c.st+k];tcSel();};
@@ -1331,7 +1335,7 @@ function tcSel(){
  const s=$("chart"),c=s&&s._tc;if(!c)return;const Z=c.Z;let i=Z.dates.indexOf(s._sel);if(i<c.st)i=c.n-1;const sel=i!==c.n-1||!!s._sel;
  const ns="http://www.w3.org/2000/svg";let ln=s.querySelector(".tc-x");if(!ln){ln=document.createElementNS(ns,"line");ln.setAttribute("class","tc-x");ln.setAttribute("stroke","var(--mut)");ln.setAttribute("stroke-dasharray","3 3");ln.setAttribute("pointer-events","none");s.append(ln);}
  const X=c.x(i).toFixed(1);ln.setAttribute("x1",X);ln.setAttribute("x2",X);ln.setAttribute("y1",4);ln.setAttribute("y2",c.Hh-2);ln.style.display=s._sel?"":"none";
- let box=$("tcinfo");if(!box){box=el("div",{class:"ccinfo",id:"tcinfo"});$("fig").after(box);}
+ let box=$("tcinfo");if(!box){box=el("div",{class:"ccinfo",id:"tcinfo"});afterFig($("fig"),box);}
  const a=Z.adj?Z.adj[i]||0:0,P=v=>v==null?null:v-a,cl=P(Z.close[i]),pv=i>0&&Z.close[i-1]!=null?Z.close[i-1]-(Z.adj?Z.adj[i]||0:0):null,ch=cl!=null&&pv!=null?cl-pv:null;
  const c2=v=>v==null?"":v>0?"up":v<0?"dn":"fl",pct=(v,d=2)=>v==null?"—":`${sgn(v)}${v.toFixed(d)}%`;
  const cells=[["c","收盤",fmt(cl),c2(ch)],["c","漲跌",ch==null?"—":`${sgn(ch)}${fmt(ch)}（${pct(ch/pv*100)}）`,c2(ch)]];
@@ -1451,6 +1455,9 @@ function drawHist(){
  s.onpointerleave=()=>{const g=s.querySelector("#hhov");if(g)g.innerHTML="";const k=HSEL!=null?v.findIndex(p=>p.d===HSEL):-1;if(k>=0)hov(k);else $("hinfo").textContent="滑過或點一下圖上任一天，對照當天價格與評分";};
  {const k=HSEL!=null?v.findIndex(p=>p.d===HSEL):-1;if(k>=0)hov(k);}
  s.onclick=ev2=>{const k=pick(ev2);HSEL=v[k].d;showHistDay(v[k]);drawHist();};
+ s._yStart=v.at(-1).close;
+ chartNav(s,d=>{const vv=histView();if(!vv||!vv.length)return;let k=HSEL!=null?vv.findIndex(p=>p.d===HSEL):-1;k=k<0?vv.length-1:Math.max(0,Math.min(vv.length-1,k+d));HSEL=vv[k].d;showHistDay(vv[k]);drawHist();});
+ if(HSEL!=null){const k=v.findIndex(p=>p.d===HSEL);if(k>=0)hov(k);}
  const evBox=$("hevents");evBox.innerHTML="";
  if(ev.length){const ul=el("ul",{class:"chk"});for(const e of ev.slice(-8).reverse())ul.append(el("li",{},el("i",{class:e.type==="neg2pos"||e.type==="bullUp"?"up":"dn",text:e.type==="neg2pos"||e.type==="bullUp"?"▲":"▼"}),el("span",{text:`${e.d}　${e.label}（${sgn(v[e.k].score)}${fmt(v[e.k].score,1)}）`})));evBox.append(el("h3",{text:"區間內的轉折日"}),ul);}
 }
@@ -1647,16 +1654,28 @@ const yTick=(v,st)=>st>=1?fmt(Math.round(v)):fmt(v,st>=0.1?1:st>=0.01?2:3);
 function yGrid(x0,x1,y0,y1,lo,hi,n,o={}){const {ticks,step}=niceTicks(lo,hi,n),y=v=>y0+(hi-v)/(hi-lo)*(y1-y0),f=o.f||(v=>yTick(v,step));
  return ticks.map(v=>{const Y=y(v).toFixed(1);return `<line x1="${x0}" x2="${x1}" y1="${Y}" y2="${Y}" stroke="var(--line)" stroke-width=".8"/>`+(o.side==="left"?`<text x="${x0+2}" y="${(+Y-3).toFixed(1)}" font-size="9.5" fill="var(--mut)" stroke="var(--card)" stroke-width="3" paint-order="stroke">${f(v)}</text>`:`<text x="${x1+4}" y="${(+Y+3.5).toFixed(1)}" font-size="10" fill="var(--mut)">${f(v)}</text>`);}).join("");}
 /** 滑鼠（或手指）所在高度畫一條水平線並標出數值。panels：[{x0,x1,y0,y1,lo,hi,f,side}]，y0 對應 hi、y1 對應 lo */
-function yHover(svg,panels){svg._yp=panels.filter(Boolean);
+function yHover(svg,panels){svg._yp=panels.filter(Boolean);yFixed(svg);
  if(svg._ypBound)return;svg._ypBound=1;const NS="http://www.w3.org/2000/svg";
  const hide=()=>{const g=svg.querySelector(".yh");if(g)g.remove();};
- svg.addEventListener("pointermove",ev=>{const P=svg._yp||[],r=svg.getBoundingClientRect(),px=ev.clientX-r.left,py=ev.clientY-r.top,p=P.find(q=>py>=q.y0&&py<=q.y1&&px>=q.x0-2);if(!p){hide();return;}
+ svg.addEventListener("pointermove",ev=>{const P=svg._yp||[],r=svg.getBoundingClientRect(),px=ev.clientX-r.left,py=ev.clientY-r.top,p=P.find(q=>py>=q.y0&&py<=q.y1&&px>=q.x0-2);if(!p){hide();yFixed(svg);return;}
   if(ev.pointerType!=="mouse"&&!(ev.buttons||ev.pressure))return;
-  const v=p.hi-(py-p.y0)/(p.y1-p.y0)*(p.hi-p.lo),txt=(p.f||(x=>fmt(x,Math.abs(p.hi-p.lo)<5?2:Math.abs(p.hi-p.lo)<100?1:0)))(v);
-  let g=svg.querySelector(".yh");if(!g){g=document.createElementNS(NS,"g");g.setAttribute("class","yh");g.setAttribute("pointer-events","none");svg.append(g);}
-  const left=p.side==="left",w=Math.max(30,txt.length*6.2+8),lx=left?p.x0:p.x1+1;
-  g.innerHTML=`<line x1="${p.x0}" x2="${p.x1}" y1="${py.toFixed(1)}" y2="${py.toFixed(1)}" stroke="var(--ink)" stroke-width=".8" stroke-dasharray="3 3" opacity=".7"/><rect x="${lx.toFixed(1)}" y="${(py-8).toFixed(1)}" width="${w.toFixed(1)}" height="16" rx="3" fill="var(--ink)"/><text x="${(lx+4).toFixed(1)}" y="${(py+4).toFixed(1)}" font-size="10.5" font-weight="600" fill="var(--bg)">${txt}</text>`;});
- svg.addEventListener("pointerleave",hide);}
+  yDraw(svg,p,p.hi-(py-p.y0)/(p.y1-p.y0)*(p.hi-p.lo));});
+ svg.addEventListener("pointerleave",()=>{hide();yFixed(svg);});}
+/** 在 panel p 的數值 v 畫水平線與數值標籤 */
+function yDraw(svg,p,v){const NS="http://www.w3.org/2000/svg",py=p.y0+(p.hi-v)/(p.hi-p.lo)*(p.y1-p.y0),txt=(p.f||(x=>fmt(x,Math.abs(p.hi-p.lo)<5?2:Math.abs(p.hi-p.lo)<100?1:0)))(v);
+ let g=svg.querySelector(".yh");if(!g){g=document.createElementNS(NS,"g");g.setAttribute("class","yh");g.setAttribute("pointer-events","none");svg.append(g);}
+ const left=p.side==="left",w=Math.max(30,txt.length*6.2+8),lx=left?p.x0:p.x1+1;
+ g.innerHTML=`<line x1="${p.x0}" x2="${p.x1}" y1="${py.toFixed(1)}" y2="${py.toFixed(1)}" stroke="var(--ink)" stroke-width=".8" stroke-dasharray="3 3" opacity=".7"/><rect x="${lx.toFixed(1)}" y="${(py-8).toFixed(1)}" width="${w.toFixed(1)}" height="16" rx="3" fill="var(--ink)"/><text x="${(lx+4).toFixed(1)}" y="${(py+4).toFixed(1)}" font-size="10.5" font-weight="600" fill="var(--bg)">${txt}</text>`;}
+/** 用 ▲▼ 固定的水平線：重畫圖或滑鼠離開後仍保留 */
+function yFixed(svg){const f=svg._yfix,P=svg._yp||[];if(!f||!P[f.pi])return;const p=P[f.pi];f.v=Math.max(p.lo,Math.min(p.hi,f.v));yDraw(svg,p,f.v);}
+function yMove(svg,dir){const P=svg._yp||[];if(!P.length)return;let f=svg._yfix;if(!f||!P[f.pi])f=svg._yfix={pi:0,v:null};const p=P[f.pi];
+ if(f.v==null)f.v=svg._yStart!=null&&svg._yStart>=p.lo&&svg._yStart<=p.hi?svg._yStart:(p.lo+p.hi)/2;else f.v+=dir*(p.hi-p.lo)/40;yFixed(svg);}
+/** 圖下方的移動按鈕：◀▶ 移動選取的日期、▲▼ 移動水平線。onX(±1) 由各圖自己決定怎麼移動 */
+function afterFig(fig,box){const nb=fig.nextElementSibling;(nb&&nb.classList.contains("navb")?nb:fig).after(box);}
+function chartNav(svg,onX){svg._onX=onX;if(svg._navb)return;const fig=svg.parentElement,bar=el("div",{class:"navb"});
+ const mk=(t,title,fn)=>{const b=el("button",{type:"button",text:t,title,"aria-label":title});b.onclick=fn;bar.append(b);};
+ mk("◀","前一天",()=>svg._onX&&svg._onX(-1));mk("▶","後一天",()=>svg._onX&&svg._onX(1));bar.append(el("span",{class:"sp"}));mk("▲","水平線往上",()=>yMove(svg,1));mk("▼","水平線往下",()=>yMove(svg,-1));
+ fig.after(bar);svg._navb=bar;}
 function lineChart(svg,dates,series,o={}){
  const W=svg.clientWidth,Hh=svg.clientHeight;if(!W||!Hh)return;const n=dates.length,L=8,RP=W<520?40:62,T0=8,B0=20;
  let vals=series.flatMap(s=>s.v.filter(v=>v!=null&&isFinite(v)));if(o.marks)vals=vals.concat(o.marks.map(m=>m.y).filter(v=>v!=null));
@@ -1671,14 +1690,31 @@ function lineChart(svg,dates,series,o={}){
   else g+=`<path d="M${X-5} ${Y+(m.up?9:-9)}L${X+5} ${Y+(m.up?9:-9)}L${X} ${Y+(m.up?2:-2)}Z" fill="${m.c}"/>`;}
  g+=`<text x="${L}" y="${Hh-4}" font-size="10" fill="var(--mut)">${dates[0]||""}</text><text x="${W-RP}" y="${Hh-4}" font-size="10" fill="var(--mut)" text-anchor="end">${dates[n-1]||""}</text>`;
  if(o.legend)g+=o.legend.map((t,k)=>`<text x="${L+6+k*80}" y="${T0+10}" font-size="11" fill="${series[k].c}">${t}</text>`).join("");
- svg.innerHTML=g;yHover(svg,[{x0:L,x1:W-RP,y0:T0,y1:Hh-B0,lo,hi}]);}
+ svg.innerHTML=g;yHover(svg,[{x0:L,x1:W-RP,y0:T0,y1:Hh-B0,lo,hi}]);
+ const vals2=k=>series.filter(sr=>!sr.v.every(v=>v===sr.v[0])).map((sr,j)=>({c:sr.c,v:sr.v[k],name:o.legend&&o.legend[series.indexOf(sr)]}));
+ lcBind(svg,{n,dates,x,L,RP,W,T0,Hh,B0,vals:vals2,f:v=>fmt(v,Math.abs(hi-lo)<5?2:Math.abs(hi-lo)<200?1:0)});}
+/** 折線／長條圖的「選取某一天」：點一下或滑過顯示當天日期與數值，◀▶ 逐日移動 */
+function lcBind(svg,c){svg._lc=c;if(svg._k!=null&&svg._k>=c.n)svg._k=null;
+ if(!svg._lcBound){svg._lcBound=1;svg.style.touchAction="pan-y";
+  const pick=ev=>{const C=svg._lc;if(!C)return;const r=svg.getBoundingClientRect(),px=ev.clientX-r.left;svg._k=Math.max(0,Math.min(C.n-1,Math.round(C.xi?C.xi(px):(px-C.L)/((C.W-C.RP-C.L)/Math.max(1,C.n-1)))));lcSel(svg);};
+  svg.addEventListener("pointerdown",e=>{svg._drag=1;pick(e);});svg.addEventListener("pointermove",e=>{if(svg._drag||e.pointerType==="mouse")pick(e);});
+  ["pointerup","pointercancel"].forEach(t=>svg.addEventListener(t,()=>{svg._drag=0;}));}
+ chartNav(svg,d=>{const C=svg._lc;if(!C)return;svg._k=svg._k==null?C.n-1:Math.max(0,Math.min(C.n-1,svg._k+d));lcSel(svg);});
+ lcSel(svg);}
+function lcSel(svg){const C=svg._lc,k=svg._k,NS="http://www.w3.org/2000/svg";let g=svg.querySelector(".lcx");if(k==null||!C){if(g)g.remove();return;}
+ if(!g){g=document.createElementNS(NS,"g");g.setAttribute("class","lcx");g.setAttribute("pointer-events","none");svg.append(g);}
+ const X=C.x(k),items=C.vals(k).filter(it=>it.v!=null&&isFinite(it.v)),txt=`${C.dates[k]||""}`;
+ let t=`<line x1="${X.toFixed(1)}" x2="${X.toFixed(1)}" y1="${C.T0}" y2="${C.Hh-C.B0}" stroke="var(--ink)" stroke-dasharray="3 3" opacity=".6"/>`;
+ let parts=`<tspan fill="var(--ink)" font-weight="600">${txt}</tspan>`+items.map(it=>`<tspan fill="${it.c}" dx="8">${it.name?it.name+" ":""}${C.f(it.v)}</tspan>`).join("");
+ t+=`<text x="${(C.L+4).toFixed(1)}" y="${(C.T0+12).toFixed(1)}" font-size="11" stroke="var(--card)" stroke-width="3" paint-order="stroke">${parts}</text>`;g.innerHTML=t;}
 function barChart(svg,labels,values){
  const W=svg.clientWidth,Hh=svg.clientHeight;if(!W||!Hh||!values.length)return;const n=values.length,L=8,RP=W<520?40:62,T0=8,B0=20;
  let lo=Math.min(0,...values),hi=Math.max(0,...values);if(hi===lo)hi+=1;const y=v=>T0+(hi-v)/(hi-lo)*(Hh-T0-B0),bw=(W-RP-L)/n;
  let g=`<line x1="${L}" x2="${W-RP}" y1="${y(0)}" y2="${y(0)}" stroke="var(--mut)"/>`;
  values.forEach((v,k)=>{const a=y(Math.max(v,0)),b=y(Math.min(v,0));g+=`<rect x="${(L+k*bw+bw*.15).toFixed(1)}" y="${a.toFixed(1)}" width="${Math.max(1,bw*.7).toFixed(1)}" height="${Math.max(.5,b-a).toFixed(1)}" fill="${v>=0?"var(--up)":"var(--dn)"}"/>`;});
  g=yGrid(L,W-RP,T0,Hh-B0,lo,hi,4)+g;
- g+=`<text x="${L}" y="${Hh-4}" font-size="10" fill="var(--mut)">${labels[0]}</text><text x="${W-RP}" y="${Hh-4}" font-size="10" fill="var(--mut)" text-anchor="end">${labels[n-1]}</text>`;svg.innerHTML=g;yHover(svg,[{x0:L,x1:W-RP,y0:T0,y1:Hh-B0,lo,hi}]);}
+ g+=`<text x="${L}" y="${Hh-4}" font-size="10" fill="var(--mut)">${labels[0]}</text><text x="${W-RP}" y="${Hh-4}" font-size="10" fill="var(--mut)" text-anchor="end">${labels[n-1]}</text>`;svg.innerHTML=g;yHover(svg,[{x0:L,x1:W-RP,y0:T0,y1:Hh-B0,lo,hi}]);
+ lcBind(svg,{n,dates:labels,x:k=>L+(k+.5)*bw,xi:px=>(px-L)/bw-.5,L,RP,W,T0,Hh,B0,vals:k=>[{c:values[k]>=0?"var(--up)":"var(--dn)",v:values[k]}],f:v=>fmt(v,Math.abs(hi-lo)<5?2:0)});}
 const ro2=new ResizeObserver(()=>{if(BTR&&BTR.draws&&!$("v3").classList.contains("hide"))BTR.draws();});ro2.observe($("v3"));
 
 /* 評分有效性 */
