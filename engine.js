@@ -391,6 +391,24 @@ const Engine = (() => {
     let y = ry - (ry % 10) + d; if (y < ry - 5) y += 10; if (y > ry + 5) y -= 10;
     return `${y}${String(mm).padStart(2, "0")}`;
   }
+  /** 台指期近月合約（依「到期月份第三個星期三為最後交易日」推定）。距離到期日 1 天內（含當天）可能遇假日順延或換月，回傳 null（無法確定） */
+  function nearContractOf(iso) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ""))) return null;
+    const y = +iso.slice(0, 4), m = +iso.slice(5, 7), third = (yy, mm) => { const w = new Date(Date.UTC(yy, mm - 1, 1)).getUTCDay(); return `${yy}-${String(mm).padStart(2, "0")}-${String(1 + ((3 - w + 7) % 7) + 14).padStart(2, "0")}`; };
+    const ex = third(y, m), dd = (Date.parse(iso) - Date.parse(ex)) / 864e5;
+    if (Math.abs(dd) <= 1) return null;
+    const ny = dd > 0 ? (m === 12 ? y + 1 : y) : y, nm = dd > 0 ? (m === 12 ? 1 : m + 1) : m;
+    return `${ny}${String(nm).padStart(2, "0")}`;
+  }
+  /** v4.3.1 報價的正式資格：允許使用＋已核對＋未過期，才可作為正式訊號與停損確認的依據；其餘只能是暫時評價 */
+  function quoteGate(qc, stale) {
+    if (!qc || !qc.present) return { formal: false, provisional: false, why: "沒有即時報價" };
+    const bad = qc.checks.filter(c => c.ok !== true);
+    if (!qc.allowed) return { formal: false, provisional: false, why: "報價來源未設定為可用" };
+    if (stale) return { formal: false, provisional: true, why: "報價已過期" };
+    if (bad.length) return { formal: false, provisional: true, why: bad.map(c => `${c.name}${c.ok === false ? "不符" : "無法確認"}：${c.why}`).join("；"), mismatch: bad.some(c => c.ok === false) };
+    return { formal: true, provisional: false, why: null };
+  }
   /** v4.3 報價核對：「允許使用」（使用者設定）與「已核對」（時間、合約、時段、日期都對得上）分開。
    *  每項 ok：true 通過、false 不符、null 無法確認。verified＝全部 true。不改變進場資格（資格仍看 allowed）。 */
   function quoteCheck(q, o) {
@@ -402,10 +420,11 @@ const Engine = (() => {
     else if (qms > now + 5 * 60e3) add("時間", false, `報價時間 ${qd} ${tt.slice(0, 2)}:${tt.slice(2, 4)} 晚於現在`);
     else if (o.mstate !== "closed" && now - qms > (s.risk.staleMin || 10) * 60e3) add("時間", false, `報價已超過 ${s.risk.staleMin} 分鐘未更新`);
     else add("時間", true, `${qd} ${tt.slice(0, 2)}:${tt.slice(2, 4)}`);
-    const qc = q.contract || contractOfSymbol(q.symbol, +today.slice(0, 4)), hc = o.lastBar && o.lastBar.contract || null;
-    if (!qc) add("合約", null, q.yahoo ? "Yahoo「近一」沒有標示合約月份，換月前後可能不是同一個合約" : "報價沒有合約資訊");
+    let qc = q.contract || contractOfSymbol(q.symbol, +today.slice(0, 4)), inferred = false; const hc = o.lastBar && o.lastBar.contract || null;
+    if (!qc && q.yahoo && qd) { qc = nearContractOf(qd); inferred = !!qc; }   // Yahoo「近一」：依到期規則推定近月合約
+    if (!qc) add("合約", null, q.yahoo ? "Yahoo「近一」在到期日前後無法確定是哪個合約" : "報價沒有合約資訊");
     else if (!hc) add("合約", null, `報價 ${qc}；歷史資料沒有合約欄位可比對`);
-    else add("合約", qc === hc ? true : false, qc === hc ? qc : `報價 ${qc} 與歷史近月 ${hc} 不同（可能已換月）`);
+    else add("合約", qc === hc ? true : false, qc === hc ? qc + (inferred ? "（依到期規則推定）" : "") : `報價 ${qc}${inferred ? "（推定）" : ""} 與歷史近月 ${hc} 不同（可能已換月）`);
     const ss = quoteSessionOf(q), want = o.mstate === "day_open" ? "day" : o.mstate === "night_open" ? "night" : null;
     if (!want) add("時段", true, `休市中；報價屬${ss === "day" ? "日盤" : "夜盤"}`);
     else add("時段", ss === want ? true : false, ss === want ? (ss === "day" ? "日盤" : "夜盤") : `目前是${want === "day" ? "日盤" : "夜盤"}，報價卻屬${ss === "day" ? "日盤" : "夜盤"}`);
@@ -414,8 +433,8 @@ const Engine = (() => {
     else if (o.lastBarDate && qd < o.lastBarDate) add("日期", false, `報價日期 ${qd} 早於歷史最後一根 ${o.lastBarDate}`);
     else { const w = weekday(qd); add("日期", w >= 1 && w <= 5 || ss === "night" ? true : false, w >= 1 && w <= 5 ? qd : `${qd} 是週末`); }
     const allowed = !(q.yahoo && s.trustYahoo === false);
-    return { present: true, allowed, verified: checks.every(c => c.ok === true), source: q.yahoo ? "Yahoo 股市" : q.fallback ? "期交所每日行情" : "期交所即時行情", checks,
-      note: "「允許使用」由你的設定決定，影響是否產生正式訊號；「已核對」只描述時間、合約、時段、日期是否對得上，不另外擋訊號" };
+    return { present: true, allowed, verified: checks.every(c => c.ok === true), contract: qc || null, contractInferred: inferred, source: q.yahoo ? "Yahoo 股市" : q.fallback ? "期交所每日行情" : "期交所即時行情", checks,
+      note: "「允許使用」由你的設定決定；「已核對」＝時間、合約、時段、日期都對得上。兩者都成立且未過期，才可產生正式盤中訊號與停損確認" };
   }
   /** Yahoo 股市「台指期近一（WTX&）」網頁解析（非官方備援；只取頁面上的成交價與更新時間，找不到就回傳 null，不猜） */
   function parseYahooFut(html, product) {
@@ -1039,11 +1058,15 @@ const Engine = (() => {
     const scoreAtClose = j => trendOf(j, factorsAt(ctx, j, { tc: j })).score;
     const live = !!bars[t].partial || nightLive, closePt = trendOf(tc, factorsAt(ctx, tc, { tc })), liveT = trendOf(t, FA);
     const scClose = closePt.score, covClose = closePt.coverage;
-    const useLive = SS.useLive !== false && live && liveT.score != null;
+    // v4.3.1：盤中報價要「允許使用＋已核對＋未過期」才可作為正式判斷；否則盤中評分只是暫時評價，正式判斷沿用最後收盤（不被覆蓋）
+    const QC = quoteCheck(q, { settings: s, now, mstate, lastBar: bars[tc], lastBarDate: bars[tc] ? bars[tc].d : null }), QG = quoteGate(QC, stale);
+    const wantLive = SS.useLive !== false && live && liveT.score != null, useLive = wantLive && QG.formal;
+    const liveProv = wantLive && !QG.formal ? { score: liveT.score, why: QG.why || "報價未核對" } : null;
     const dScore = useLive ? liveT.score : scClose, dCov = useLive ? liveT.coverage : covClose, dRaw = useLive ? liveT.rawScore : closePt.rawScore, dKey = useLive ? liveT.keyMissing : closePt.keyMissing;
-    const yUnv = !!(q && q.yahoo && s.trustYahoo === false);   // Yahoo 報價且使用者未認定 → 未驗證
+    const yUnv = !!(q && q.yahoo && s.trustYahoo === false);   // Yahoo 報價且使用者未設定為可用
+    const qFormal = QG.formal;   // 即時報價可否用於正式判斷（停損確認也用這個）
     const src = useLive ? `盤中即時評分 ${liveT.score}（${q && q.yahoo ? "Yahoo 股市報價" : "即時報價"} ${String((q && q.time) || "").replace(/^(\d\d)(\d\d).*/, "$1:$2")}）` : `收盤評分 ${scClose}（${bars[tc].d}）`;
-    const elig = BTm ? BTm.entryEligibility({ score: dScore, entry: SS.entry, coverage: dCov, minCoverage: s.minCoverage, stale, dataState, complete: opts.historyComplete, basis: useLive ? "live" : "close", sourceVerified: !yUnv, rawScore: dRaw, keyMissing: dKey })
+    const elig = BTm ? BTm.entryEligibility({ score: dScore, entry: SS.entry, coverage: dCov, minCoverage: s.minCoverage, stale, dataState, complete: opts.historyComplete, basis: useLive ? "live" : "close", sourceVerified: useLive ? qFormal : !yUnv, rawScore: dRaw, keyMissing: dKey })
       : { ok: false, scoreOk: false, blocks: ["回測模組未載入"] };
     // 策略假設持倉：近 180 根回放（另以 120 根起點核對是否受起點影響）
     let hyp = null;
@@ -1065,14 +1088,14 @@ const Engine = (() => {
     // 評分負轉正（輔助進場，預設關閉）：收盤策略＝前一交易日收盤 < 0、今天收盤 > 0；盤中＝最後收盤 < 0、盤中即時 > 0（盤中版未經回測驗證）
     const prevCloseSc = tc > 0 ? scoreAtClose(tc - 1) : null, crossRef = useLive ? scClose : prevCloseSc;
     const crossNow = !!SS.cross && !!BTm && BTm.crossTrigger(crossRef, dScore, SS.entry);
-    const eligX = crossNow ? BTm.entryEligibility({ score: dScore, entry: -Infinity, coverage: dCov, minCoverage: s.minCoverage, stale, dataState, complete: opts.historyComplete, basis: useLive ? "live" : "close", sourceVerified: !yUnv, rawScore: dRaw, keyMissing: dKey }) : null;
+    const eligX = crossNow ? BTm.entryEligibility({ score: dScore, entry: -Infinity, coverage: dCov, minCoverage: s.minCoverage, stale, dataState, complete: opts.historyComplete, basis: useLive ? "live" : "close", sourceVerified: useLive ? qFormal : !yUnv, rawScore: dRaw, keyMissing: dKey }) : null;
     // 評分快速回升（提醒）：收盤評分比 N 個交易日前的收盤評分上升 ≥ 門檻，且還沒到進場門檻。只提醒，不改變交易建議或訊號
     const jD = Math.max(1, Math.round(SS.jumpDays || 3)), jR = SS.jumpRise || 50, jFrom = tc - jD >= 0 ? scoreAtClose(tc - jD) : null;
     const jDelta = isNum(scClose) && isNum(jFrom) ? r2(scClose - jFrom) : null;
     const jump = { on: SS.jumpAlert !== false, days: jD, rise: jR, fromDate: tc - jD >= 0 ? bars[tc - jD].d : null, from: isNum(jFrom) ? r2(jFrom) : null, to: isNum(scClose) ? r2(scClose) : null, delta: jDelta,
       hit: SS.jumpAlert !== false && jDelta != null && jDelta >= jR && scClose < SS.entry };
     const sZone = dScore == null ? "unknown" : dScore >= SS.entry ? "entry" : dScore < SS.exit ? "exit" : "middle";
-    const sig = { entry: SS.entry, exit: SS.exit, stopATR: SS.stopATR, trailATR: SS.trailATR || 0, useLive: SS.useLive !== false, cross: !!SS.cross, crossTol: SS.crossTol, crossRef, crossNow, jump, basis: useLive ? "live" : "close", closeDate: bars[tc].d, closeScore: scClose, closeCoverage: covClose,
+    const sig = { liveProvisional: liveProv, quoteFormal: QG.formal, entry: SS.entry, exit: SS.exit, stopATR: SS.stopATR, trailATR: SS.trailATR || 0, useLive: SS.useLive !== false, cross: !!SS.cross, crossTol: SS.crossTol, crossRef, crossNow, jump, basis: useLive ? "live" : "close", closeDate: bars[tc].d, closeScore: scClose, closeCoverage: covClose,
       liveScore: live ? liveT.score : null, decisionScore: dScore, trendModel: tModel, zone: sZone, eligibility: elig, hypothetical: hyp, atr: r2(ctx.atr[tc]), nextOpen,
       validation: useLive ? "盤中即時評分沒有歷史盤中資料可回測，回測結果不能當成它的驗證" : "與回測相同：收盤評分訊號、" + nextOpen + "成交" };
     const posIn = opts.position && opts.position.side === "long" && isNum(opts.position.avg) ? opts.position : null;
@@ -1092,10 +1115,15 @@ const Engine = (() => {
         const rank = { notHit: 0, insufficient: 1, possible: 2, hit: 3 };
         if (rank[st] > rank[out.status]) out.status = st; if (note && out.notes.length < 6) out.notes.push(note);
       };
-      if (hitF(P, sp)) {
-        if (yUnv) flag("possible", `現價 ${P} ${side > 0 ? "≤" : "≥"} 停損 ${sp}，但報價來源未驗證，請以券商報價確認`);
-        else return { hit: true, status: "hit", why: `現價 ${P} ${side > 0 ? "≤" : "≥"} 停損 ${sp}`, notes: [] };
+      // v4.3.1：現價／今日盤中高低點只有在報價「允許＋已核對＋未過期」且合約與持倉相同時，才能確認觸及
+      const qCon = QC.contract || null, conBad = !!(q && pc && qCon && qCon !== pc), qOk = qFormal && !conBad;
+      const qWhy = conBad ? `報價合約 ${qCon} 與持倉 ${pc} 不同` : QG.why || "報價未核對";
+      if (q && isNum(q.price) && hitF(P, sp)) {
+        if (qOk) return { hit: true, status: "hit", why: `現價 ${P} ${side > 0 ? "≤" : "≥"} 停損 ${sp}`, notes: [] };
+        flag(conBad ? "insufficient" : "possible", `現價 ${P} ${side > 0 ? "≤" : "≥"} 停損 ${sp}，但${qWhy}，請以券商報價確認`);
       }
+      else if (!(q && isNum(q.price)) && hitF(P - (bars[t].adj || 0), sp) && !(pc && bars[t].contract && bars[t].contract !== pc))   // 沒有即時報價：用最後一根正式 K 的收盤價
+        return { hit: true, status: "hit", why: `最後收盤價 ${r2(P - (bars[t].adj || 0))} ${side > 0 ? "≤" : "≥"} 停損 ${sp}`, notes: [] };
       const segs = (Array.isArray(pos.stopLog) && pos.stopLog.length ? pos.stopLog : pos.stopSince ? [{ price: sp, since: pos.stopSince, until: null }] : [])
         .map(g => ({ p: g.price, a: Date.parse(g.since), z: g.until ? Date.parse(g.until) : Infinity })).filter(g => isNum(g.p) && isFinite(g.a) && g.z > g.a);
       if (!segs.length) { out.noSince = true; flag("insufficient", "停損沒有保存生效時間：歷史觸發無法確認（只用現價判斷）；請在「我的部位」修改停損並填生效時間"); out.hit = out.status === "possible" ? null : false; return out; }
@@ -1108,12 +1136,14 @@ const Engine = (() => {
         if (!full && !liveBar && j > 0 && tp(bars[j - 1].d, "15:00") < we && tp(b.d, "05:00") > a0) nightGap = true;   // 日盤 K：前一晚夜盤不在資料內
         const on = segs.filter(g => g.a < we && g.z > ws); if (!on.length) continue;
         if (pc && b.contract && b.contract !== pc) { flag("insufficient", `${b.d} 的資料是 ${b.contract} 合約，與持倉 ${pc} 不同，未比較`); continue; }
+        if (liveBar && conBad) { flag("insufficient", `今日盤中：${qWhy}，未比較`); continue; }
+        if (liveBar && full && b.nightIncluded === false) flag("insufficient", "今日全日 K 缺前一晚夜盤資料：夜盤是否觸及無法確認");
         const x = liveBar ? (side > 0 ? (q && isNum(q.low) ? q.low : null) : (q && isNum(q.high) ? q.high : null)) : (side > 0 ? b.l : b.h) - (b.adj || 0);
         if (!isNum(x)) { flag("insufficient", `${b.d}${liveBar ? "（今日盤中）" : ""} 沒有${word}價`); continue; }
         const tag = `${b.d}${liveBar ? "（今日盤中）" : ""}`, hits = on.filter(g => hitF(x, g.p)); if (!hits.length) continue;
         const whole = hits.find(g => g.a <= ws && g.z >= we);
-        if (whole && on.length === 1 && !(liveBar && yUnv)) return { hit: true, status: "hit", why: `${tag} ${word}價 ${r2(x)} 曾越過停損 ${r2(whole.p)}（當時生效的停損；之後可能已反彈）`, notes: out.notes };
-        flag("possible", `${tag} ${word}價 ${r2(x)} 越過停損 ${r2(hits[0].p)}，但${liveBar && yUnv ? "報價來源未驗證" : "停損在這根 K 期間生效或變更，K 棒無法判斷先後"}`);
+        if (whole && on.length === 1 && !(liveBar && !qOk)) return { hit: true, status: "hit", why: `${tag} ${word}價 ${r2(x)} 曾越過停損 ${r2(whole.p)}（當時生效的停損；之後可能已反彈）`, notes: out.notes };
+        flag("possible", `${tag} ${word}價 ${r2(x)} 越過停損 ${r2(hits[0].p)}，但${liveBar && !qOk ? qWhy : "停損在這根 K 期間生效或變更，K 棒無法判斷先後"}`);
       }
       if (nightGap) flag("insufficient", "目前是日盤 K：夜盤高低點不在資料內，夜盤是否觸及無法確認");
       out.hit = out.status === "possible" ? null : false;   // 相容舊欄位：true＝已確認、null＝可能、false＝未確認觸及
@@ -1211,13 +1241,14 @@ const Engine = (() => {
       advice = { action: "wait", label: `觀望：${src}`, tone: sZone === "middle" ? 0.5 : dScore != null && dScore <= -20 ? -0.5 : 0, why: dScore == null ? "沒有可用的評分" : `還差 ${r2(SS.entry - dScore)} 分到進場門檻 ${SS.entry}${elig.blocks.length ? "；另外：" + elig.blocks.join("、") : ""}` };
     }
     if (useLive) advice.live = `盤中即時評分會隨價格跳動，可能來回穿越門檻；最後收盤評分 ${scClose}。盤中策略沒有歷史盤中資料可回測，回測結果不能當成它的驗證。`;
+    else if (liveProv) advice.live = `盤中評分 ${liveProv.score} 只是暫時評價（${liveProv.why}）；正式判斷沿用收盤評分 ${scClose}。`;
     else if (SS.useLive !== false && !live) advice.live = "目前沒有即時報價（非交易時段或即時行情抓不到），以最後收盤評分判斷。";
     // 資料品質：分別揭露，不能只看覆蓋率
     { const F = FA.F, keys = Object.keys(F), on = keys.filter(k => s.enabled[k] !== false), miss = on.filter(k => F[k].score == null), prov = on.filter(k => F[k].provisional);
       const wMiss = miss.reduce((a, k) => a + (s.weights[k] || 0), 0), wOn = on.reduce((a, k) => a + (s.weights[k] || 0), 0);
       result.quality = { coverage, coverageMeaning: "有資料的因子權重佔啟用權重的比例；只代表數值是否齊全，不代表資料新鮮或可信",
         freshness: stale ? "stale" : dataState, historyComplete: opts.historyComplete ?? null, quoteSource: q ? (q.yahoo ? (yUnv ? "Yahoo 股市（未驗證）" : "Yahoo 股市（設定為可用）") : q.fallback ? "期交所每日收盤（非即時）" : "期交所即時行情") : "無報價",
-        sourceVerified: !yUnv, sourceAllowed: !yUnv, quoteCheck: quoteCheck(q, { settings: s, now, mstate, lastBar: bars[tc], lastBarDate: bars[tc] ? bars[tc].d : null }),
+        sourceVerified: !yUnv, sourceAllowed: !yUnv, quoteCheck: QC, quoteGate: QG, liveProvisional: liveProv,
         dataKinds: { daily: bars[t].partial ? "盤中暫時（未收盤）" : "正式（已收盤）", weekly: FA.F.weekly && FA.F.weekly.provisional ? "本週未完成" : "已完成週", calendar: "推估（週一至週五，未含國定假日與颱風休市）" }, missingFactors: miss.map(k => ({ key: k, weight: s.weights[k] })), provisionalFactors: prov,
         renormalization: miss.length ? `缺少 ${miss.join("、")}（權重 ${wMiss}／${wOn}）：其餘因子的權重被放大 ${r2(wOn / Math.max(1, wOn - wMiss))} 倍重新正規化，分數比較容易走極端` : null,
         csvIssues: opts.csvIssues || null }; }
@@ -1385,7 +1416,7 @@ const Engine = (() => {
   }
   function rrRatio(risk, reward) { return risk > 0 && reward > 0 ? Math.round(reward / risk * 100) / 100 : null; }
 
-  return { liveScore, isLunarNewYearGap, attachSpotAmount, parseFmtqikAmount, parseFmtqikIndex, parseTwseIndexOHLC, gapCheck, barsHash, parseYahooFut, quoteSessionOf, quotesMap, quoteCheck, contractOfSymbol, VERSION, TZ, FACTORS, DEFAULTS, clone, migrate, validate, paramsVersion, minHistoryDays, mergeInto,
+  return { liveScore, isLunarNewYearGap, attachSpotAmount, parseFmtqikAmount, parseFmtqikIndex, parseTwseIndexOHLC, gapCheck, barsHash, parseYahooFut, quoteSessionOf, quotesMap, quoteCheck, quoteGate, nearContractOf, contractOfSymbol, VERSION, TZ, FACTORS, DEFAULTS, clone, migrate, validate, paramsVersion, minHistoryDays, mergeInto,
     marketState, pickSession, nextTradingDays, addDays, monthRanges, parseDailyCsv, buildContinuous, quoteFromDaily,
     sma, ema, atr, pivots, percentileOf, deduction, crossHints, analyze, rrRatio, classify,
     prepare, factorsAt, predMA, strategyVersion, scoreHistory, momentum, scoreEvents, r2, isNum, weekday };

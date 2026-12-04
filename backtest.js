@@ -34,6 +34,7 @@ const Backtest = (() => {
     if (o.dataState === "unknown") blocks.push("資料狀態未知（無法確認是休市還是資料中斷）");
     if (o.complete === false) blocks.push("歷史資料不完整");
     if (o.basis === "live" && o.sourceVerified === false) blocks.push("即時評分來自未經驗證的非官方報價");
+    if (Array.isArray(o.extraBlocks)) blocks.push(...o.extraBlocks.filter(Boolean));
     // v4 P0：重要因子缺失、或只因缺資料（正規化放大）才跨過門檻 → 不產生正式進場
     if (o.keyMissing && o.keyMissing.length) blocks.push("重要因子缺資料：" + o.keyMissing.join("、"));
     if (isNum(o.entry) && isFinite(o.entry) && isNum(o.score) && o.score >= o.entry && isNum(o.rawScore) && o.rawScore < o.entry) blocks.push(`缺資料使分數跨過門檻（未放大分數 ${o.rawScore} < ${o.entry}）`);

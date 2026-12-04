@@ -70,10 +70,10 @@ test("7. 新安裝預設收盤判斷；舊設定保留", () => {
   assert.equal(E.migrate({ version: 3, weights: {} }).scoreStrategy.useLive, true, "舊設定沒寫這個欄位 → 沿用當時預設（盤中）");
   // 盤中判斷時標示
   const s = S0(); s.scoreStrategy.useLive = true; const last = B.at(-1).d, nd = E.nextTradingDays(last, 1)[0];
-  const q = { price: P * 1.005, open: P, high: P * 1.01, low: P * 0.999, ref: P, volume: 5e4, date: nd.replace(/-/g, ""), time: "100000" };
-  const R = E.analyze({ bars: B, quote: q, session: "day", settings: s, now: Date.parse(nd + "T10:00:00+08:00"), ohlc: true, historyComplete: true });
+  const BC = B.map(x => ({ ...x, contract: "202612" })), q = { price: P * 1.005, open: P, high: P * 1.01, low: P * 0.999, ref: P, volume: 5e4, date: nd.replace(/-/g, ""), time: "100000", contract: "202612" };   // v4.3.1：已核對報價
+  const R = E.analyze({ bars: BC, quote: q, session: "day", settings: s, now: Date.parse(nd + "T10:00:00+08:00"), ohlc: true, historyComplete: true });
   assert.equal(R.plan.basis, "live"); assert.ok(R.plan.pending.some(x => /盤中暫時訊號/.test(x))); assert.ok(R.scoreStrategy.closeDate && R.plan.dataTime.includes(nd));
-  const Rc = E.analyze({ bars: B, quote: q, session: "day", settings: S0(), now: Date.parse(nd + "T10:00:00+08:00"), ohlc: true, historyComplete: true });
+  const Rc = E.analyze({ bars: BC, quote: q, session: "day", settings: S0(), now: Date.parse(nd + "T10:00:00+08:00"), ohlc: true, historyComplete: true });
   assert.equal(Rc.plan.basis, "close");
 });
 test("8. 零口數阻擋、過期資料防護、空單限制仍正常", () => {

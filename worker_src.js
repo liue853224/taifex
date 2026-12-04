@@ -552,7 +552,14 @@ async function runAlerts(opt = {}) {
       const sessStart = Date.parse(T.iso + (mstate === "day_open" ? "T08:45:00+08:00" : "T15:00:00+08:00")) - (mstate === "night_open" && T.min < 300 ? 864e5 : 0);
       const sinceOk = pos.since && Date.parse(pos.since) <= sessStart, ext = side > 0 ? q.low : q.high, hitX = sinceOk && isFinite(ext) && (side > 0 ? ext <= pos.stop : ext >= pos.stop);
       const key = `${pos.side}|${pos.stop}|${pos.since || ""}|${T.iso}`;
-      if ((hitP || hitX) && st.stopSent !== key)
+      // v4.3.1：報價合約要能確認且與持倉相同，才送「出清訊號」；無法確認 → 只送「可能觸及」；合約不同 → 不比較
+      const qd = String(q.date), qCon = Engine.contractOfSymbol(q.symbol, +T.iso.slice(0, 4)) || (q.yahoo ? Engine.nearContractOf(`${qd.slice(0, 4)}-${qd.slice(4, 6)}-${qd.slice(6)}`) : null);
+      const conOk = !!(qCon && pos.contract && qCon === pos.contract), conBad = !!(qCon && pos.contract && qCon !== pos.contract);
+      out.quoteContract = { quote: qCon, position: pos.contract || null, ok: conOk };
+      if ((hitP || hitX) && conBad) out.note = `報價合約 ${qCon} 與持倉 ${pos.contract} 不同，本次不檢查停損`;
+      else if ((hitP || hitX) && !conOk && st.stopSent !== key + "|maybe")
+        await send(`🟠 **可能觸及停損（報價合約無法確認）｜${side > 0 ? "多單" : "空單"}**\n停損 ${pos.stop}｜${hitP ? `現價 ${q.price}` : `今日盤中${side > 0 ? "最低" : "最高"} ${ext}（現價 ${q.price}）`}｜來源 ${q.src}\n${pos.contract ? "" : "持倉沒有合約月份（請在 App「我的部位」填寫並同步）；"}請以券商報價確認。`, ["stopSent", key + "|maybe"]);
+      else if ((hitP || hitX) && conOk && st.stopSent !== key)
         await send(`🔴 **出清訊號（觸及停損）｜${side > 0 ? "多單" : "空單"}**\n停損 ${pos.stop}｜${hitP ? `現價 ${q.price}` : `今日盤中${side > 0 ? "最低" : "最高"} ${ext}（現價 ${q.price}）`}\n資料時間 ${String(q.time).slice(0, 2)}:${String(q.time).slice(2, 4)}（${q.src}）\n請自行確認並在券商下單；App 不會自動平倉，也不會改動持倉紀錄。`, ["stopSent", key]);
     }
   }
@@ -570,7 +577,7 @@ async function runAlerts(opt = {}) {
         if (ev.cond) {
           sg.pend = (sg.pend || 0) + 1; sg.pendType = ev.type;
           if (sg.pend >= 2) {
-            const head = ev.type === "buy" ? "🟢 **買進訊號（盤中暫時）**" : "🔴 **賣出訊號（盤中暫時）**";
+            const head = (ev.type === "buy" ? "🟢 **買進訊號（盤中暫時）**" : "🔴 **賣出訊號（盤中暫時）**") + (L.verified ? "" : "（報價未核對）");
             await send(`${head}｜${sessName} ${T.hm}\n${ev.why}（連續兩次檢查成立）\n現價 ${L.q.price}｜盤中評分 ${r1(L.sc.score)}｜最近收盤評分 ${L.sc.closeScore == null ? "—" : r1(L.sc.closeScore)}\n此訊號假設你是空手，未經日線回測驗證；收盤摘要會告訴你是否被收盤確認。加碼、減碼或是否進出場請自行判斷。`);
             if (ev.type === "buy") Object.assign(sg, { mode: "long", rule: ev.rule, entryScore: L.sc.score, reached: L.sc.score >= L.s.scoreStrategy.exit, since: new Date(now).toISOString(), lastBuy: T.iso });
             else Object.assign(sg, { mode: "flat", rule: null, entryScore: null, reached: false, since: new Date(now).toISOString(), lastSell: T.iso });
@@ -613,9 +620,12 @@ async function liveSignalCheck(cfg, now, opt) {
   const Hs = await serverHistory(s.product, Math.min(500, s.history_days), "day"), bars = Hs.bars.map(b => ({ ...b }));
   await attachSpot(s, bars, 3);
   const q = await alertQuote(s.product); if (!q || (now - qTime(q)) / 60e3 > 15) return { skip: "報價過期或抓不到" };
+  // v4.3.1：與 App 同一套報價核對；合約不符 → 不檢查；未核對 → 訊號標示「報價未核對」
+  const qc = Engine.quoteCheck(q, { settings: s, now, mstate, lastBar: bars.at(-1), lastBarDate: bars.length ? bars.at(-1).d : null });
+  if (qc.checks.some(c => c.name === "合約" && c.ok === false)) return { skip: "報價合約與歷史近月不同（可能已換月），本次不檢查訊號" };
   const sess = mstate === "night_open" ? "night" : "day", sc = Engine.liveScore({ bars, quote: q, session: sess, settings: { ...s, kline: "day" }, now, Eval4 });
   if (sc.error) return { skip: sc.error };
-  return { sc, q, s, sess };
+  return { sc, q, s, sess, verified: qc.allowed && qc.verified };
 }
 /** 收盤摘要（輕量版：只算收盤評分與出場／進場條件，避免超過免費方案 CPU 限制；完整建議請開 App） */
 async function closeSummary(cfg, now) {
@@ -700,7 +710,7 @@ async function alertApi(url, req) {
   if (url.pathname === "/api/alerts/config") {
     if (!ENV.ALERTS) return json({ error: "尚未綁定 KV（變數名稱 ALERTS）" }, 503);
     let b; try { b = await req.json(); } catch (e) { return json({ error: "body 必須是 JSON" }, 400); }
-    const p = b.position, pos = p && (p.side === "long" || p.side === "short") && isFinite(p.avg) ? { side: p.side, avg: +p.avg, lots: p.lots | 0, date: p.date || null, stop: isFinite(p.stop) ? +p.stop : null, since: p.since || null, entryRule: p.entryRule || null, entryScore: isFinite(p.entryScore) ? +p.entryScore : null } : null;
+    const p = b.position, pos = p && (p.side === "long" || p.side === "short") && isFinite(p.avg) ? { side: p.side, avg: +p.avg, lots: p.lots | 0, date: p.date || null, stop: isFinite(p.stop) ? +p.stop : null, since: p.since || null, entryRule: p.entryRule || null, entryScore: isFinite(p.entryScore) ? +p.entryScore : null, contract: /^\d{6}$/.test(String(p.contract || "")) ? String(p.contract) : null } : null;
     const opts = { ...ALERT_DEF, ...(b.opts || {}) }, settings = b.settings && typeof b.settings === "object" ? b.settings : null;
     if (settings && Engine.validate(Engine.migrate(settings)).length) return json({ error: "設定不合法" }, 400);
     await kvPut("cfg", { position: pos, opts: { stop: !!opts.stop, summary: !!opts.summary, signal: !!opts.signal }, settings, syncedAt: new Date().toISOString() });

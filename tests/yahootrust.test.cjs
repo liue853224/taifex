@@ -15,6 +15,11 @@ test("Yahoo 報價：預設視為可用；關閉時標示未驗證並擋下盤�
   s.trustYahoo = false;
   const b = E.analyze({ bars, quote: q, session: "day", settings: s, now });
   assert.equal(b.quality.sourceVerified, false); assert.match(b.quality.quoteSource, /未驗證/);
-  assert.ok(b.scoreStrategy.eligibility.blocks.some(x => /非官方/.test(x)));
+  // v4.3.1：未設定為可用 → 盤中報價不作正式判斷，改用收盤評分（收盤訊號獨立保留）
+  assert.equal(b.scoreStrategy.basis, "close"); assert.equal(b.quality.quoteGate.formal, false);
+  // 設定為可用、且合約可依到期規則推定與歷史近月相同 → 已核對，盤中正式判斷
+  s.trustYahoo = true; const nc = E.nearContractOf(nd);
+  if (nc) { const bc = bars.map(x => ({ ...x, contract: nc })), c = E.analyze({ bars: bc, quote: q, session: "day", settings: s, now });
+    assert.equal(c.quality.quoteGate.formal, true, JSON.stringify(c.quality.quoteCheck.checks)); assert.equal(c.scoreStrategy.basis, "live"); }
   s.trustYahoo = "yes"; assert.ok(E.validate(s).some(x => /Yahoo/.test(x)));
 });

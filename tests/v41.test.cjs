@@ -55,7 +55,9 @@ test("5. 缺資料、過期資料與未驗證來源都擋下正式買進", () =>
   assert.notEqual(stale.plan.signal, "買進");
   const s = S0(); s.trustYahoo = false; s.scoreStrategy.useLive = true; const nd = E.nextTradingDays(last, 1)[0];
   const y = AT(b, s, { now: Date.parse(nd + "T10:00:00+08:00"), session: "day", quote: { price: b.at(-1).c * 1.01, open: b.at(-1).c, high: b.at(-1).c * 1.02, low: b.at(-1).c * 0.99, ref: b.at(-1).c, date: nd.replace(/-/g, ""), time: "100000", fallback: true, yahoo: true } });
-  assert.notEqual(y.plan.signal, "買進");
+  // v4.3.1：未設定為可用的 Yahoo 報價不作盤中正式判斷；已完成的收盤訊號獨立保留（不被盤中報價覆蓋）
+  assert.equal(y.plan.basis, "close"); assert.equal(y.scoreStrategy.decisionScore, y.scoreStrategy.closeScore);
+  assert.ok(y.quality.liveProvisional == null || y.quality.liveProvisional.score != null);
   const rel = V.reliability({ coverage: 100, minCoverage: 80, keyMissing: [] }); assert.notEqual(rel.level, "可信");
   assert.equal(V.decideFlat({ ts: 50, quality: { missing: ["有效停損位置"], flags: {} }, regime: { state: "多頭延續" }, life: {}, blocks: [] }, S0()).signal, "觀望");
 });

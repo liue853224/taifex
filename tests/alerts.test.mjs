@@ -33,10 +33,18 @@ test("推播金鑰：沒設定或錯誤都不能使用；狀態回應不含 Webh
 });
 test("盤中跌破已保存停損：通知一次，不重複", async () => {
   SENT.length = 0; store.delete("state");
-  await sync({ side: "long", avg: 39800, lots: 1, date: "2026-11-25", stop: 39600, since: "2026-11-25T10:00:00+08:00" }, { stop: true, summary: false, signal: false });
+  // v4.3.1：持倉合約與報價合約（Yahoo 近一依到期規則推定 202612）相同才送「出清訊號」
+  await sync({ side: "long", avg: 39800, lots: 1, date: "2026-11-25", stop: 39600, since: "2026-11-25T10:00:00+08:00", contract: "202612" }, { stop: true, summary: false, signal: false });
   Y.price = 39505; Y.date = "2026/12/01"; Y.hm = "09:12";
   const r = await run("2026-12-01T09:13:00+08:00"); assert.equal(r.body.sent.length, 1); assert.match(SENT[0], /出清訊號（觸及停損）/); assert.match(SENT[0], /不會自動平倉/);
   await run("2026-12-01T09:14:00+08:00"); assert.equal(SENT.length, 1, "同一個停損同一天只通知一次");
+  // 持倉沒有合約 → 只能「可能觸及」；合約不同 → 不比較、不通知
+  SENT.length = 0; store.delete("state");
+  await sync({ side: "long", avg: 39800, lots: 1, date: "2026-11-25", stop: 39600, since: "2026-11-25T10:00:00+08:00" }, { stop: true, summary: false, signal: false });
+  await run("2026-12-01T09:15:00+08:00"); assert.equal(SENT.length, 1); assert.match(SENT[0], /可能觸及停損/); assert.doesNotMatch(SENT[0], /出清訊號/);
+  SENT.length = 0; store.delete("state");
+  await sync({ side: "long", avg: 39800, lots: 1, date: "2026-11-25", stop: 39600, since: "2026-11-25T10:00:00+08:00", contract: "202701" }, { stop: true, summary: false, signal: false });
+  const r3 = await run("2026-12-01T09:16:00+08:00"); assert.equal(SENT.length, 0); assert.match(r3.body.note || "", /合約/);
 });
 test("停損今天盤中才上調：不因生效前的盤中低點誤報；現價跌破才通知", async () => {
   SENT.length = 0; store.delete("state");

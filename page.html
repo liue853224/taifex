@@ -650,7 +650,7 @@ var AL_KEY="taifex_alert_key",AL_OPT="taifex_alert_opts";   // var／function：
 function alKey(){try{return localStorage.getItem("taifex_alert_key")||"";}catch(e){return "";}}
 function alOpts(){let o={stop:true,summary:true,signal:true};try{o={...o,...JSON.parse(localStorage.getItem("taifex_alert_opts")||"{}")};}catch(e){}return o;}
 function alPos(){const p=curPos();if(!p)return null;const st=p.stop||{},cur=st.current!=null?st.current:st.initial;
- return {side:p.side,avg:p.avg,lots:p.lots,date:p.openedAtKnown===false?null:String(p.openedAt).slice(0,10),stop:cur??null,since:cur!=null?(st.currentSince||null):null,entryRule:p.entryRule||null,entryScore:p.entryScore??null};}
+ return {side:p.side,avg:p.avg,lots:p.lots,date:p.openedAtKnown===false?null:String(p.openedAt).slice(0,10),stop:cur??null,since:cur!=null?(st.currentSince||null):null,entryRule:p.entryRule||null,entryScore:p.entryScore??null,contract:p.contract||null};}
 async function alCall(path,body){const k=alKey();if(!k)throw new Error("尚未填推播金鑰");
  const r=await fetch(path,{method:body?"POST":"GET",headers:{"x-alert-key":k,"content-type":"application/json"},body:body?JSON.stringify(body):undefined});const j=await r.json().catch(()=>({}));if(!r.ok){const e=new Error(j.error||("HTTP "+r.status));e.status=r.status;e.body=j;throw e;}return j;}
 async function alSync(silent){if(!alKey())return;try{const r=await alCall("/api/alerts/config",{position:alPos(),opts:alOpts(),settings:S});
@@ -873,7 +873,7 @@ function renderV4(){
  const t=$("ov_tab");t.innerHTML="";const tc=x=>x==null?"":x>=20?"up":x<=-20?"dn":"fl";
  // 2. 評分（收盤與盤中分開）、進場品質、市場狀態
  kv(t,"收盤評分",g.closeScore==null?"未知":`${sgn(g.closeScore)}${fmt(g.closeScore,1)}（${g.closeDate}）${P.basis==="close"?"← 用於判斷":""}`,tc(g.closeScore));
- if(g.liveScore!=null)kv(t,"盤中評分",`${sgn(g.liveScore)}${fmt(g.liveScore,1)}${P.basis==="live"?"（← 用於判斷，收盤後才確認）":"（僅供觀察）"}`,P.basis==="live"?"warn":tc(g.liveScore));
+ if(g.liveScore!=null)kv(t,"盤中評分",`${sgn(g.liveScore)}${fmt(g.liveScore,1)}${P.basis==="live"?"（← 用於判斷，收盤後才確認）":g.liveProvisional?`（暫時評價：${short(g.liveProvisional.why,24)}）`:"（僅供觀察）"}`,P.basis==="live"||g.liveProvisional?"warn":tc(g.liveScore));
  if(Q4.score!=null)kv(t,"進場品質",`${fmt(Q4.score,0)}（${Q4.grade}${Q4.type&&Q4.type!=="無明確型態"?"，"+Q4.type:""}）`);
  kv(t,"市場狀態",rg.state?`${rg.state}${rg.pending?`（可能轉為${rg.pending.state}）`:""}`:"未知",rg.dir>0?"up":rg.dir<0?"dn":"fl");
  // 3. 實際持倉與唯一有效停損（只有「我的部位」手動確認的成交才算）

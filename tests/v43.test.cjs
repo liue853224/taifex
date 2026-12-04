@@ -161,7 +161,10 @@ test("報價核對：允許使用與已核對分開；時間、合約、時段�
   const ok = E.quoteCheck({ price: 22000, date: "20261203", time: "095900", symbol: "TXFL6-F" }, { settings: s, now, mstate: "day_open", lastBar: lb, lastBarDate: lb.d });
   assert.equal(ok.allowed, true); assert.equal(ok.verified, true);
   const y = E.quoteCheck({ price: 22000, date: "20261203", time: "095900", symbol: "WTX&", yahoo: true, fallback: true }, { settings: s, now, mstate: "day_open", lastBar: lb, lastBarDate: lb.d });
-  assert.equal(y.allowed, s.trustYahoo !== false); assert.equal(y.verified, false); assert.equal(y.checks.find(c => c.name === "合約").ok, null);
+  // v4.3.1：Yahoo「近一」依到期規則（第三個星期三）推定合約；到期日前後 1 天無法確定 → 未核對
+  assert.equal(y.allowed, s.trustYahoo !== false); assert.equal(y.contract, "202612"); assert.equal(y.contractInferred, true); assert.equal(y.verified, true);
+  const yx = E.quoteCheck({ price: 22000, date: "20261216", time: "095900", yahoo: true }, { settings: s, now: Date.parse("2026-12-16T10:00:00+08:00"), mstate: "day_open", lastBar: lb, lastBarDate: lb.d });
+  assert.equal(yx.checks.find(c => c.name === "合約").ok, null); assert.equal(yx.verified, false);
   const s2 = S0(); s2.trustYahoo = false;
   assert.equal(E.quoteCheck({ price: 22000, date: "20261203", time: "095900", yahoo: true }, { settings: s2, now, mstate: "day_open", lastBar: lb }).allowed, false);
   const roll = E.quoteCheck({ price: 22000, date: "20261203", time: "095900", symbol: "TXFA7-F" }, { settings: s, now, mstate: "day_open", lastBar: lb, lastBarDate: lb.d });
@@ -210,7 +213,7 @@ test("缺最低價的日子 → 資料不足，不推測；NaN 停損不檢查",
   assert.ok(!R2.advice.conditions.some(c => c.key === "stopHit"));
 });
 test("盤中未完成 K：今日盤中低點越過停損 → 已確認（官方報價）；回測與即時共用停損取整", () => {
-  const b = base(), last = b.at(-1), P = last.c, sp = Math.min(...b.slice(585).map(x => x.l)) - 100;
+  const b = base().map(x => ({ ...x, contract: "202612" })), last = b.at(-1), P = last.c, sp = Math.min(...b.slice(585).map(x => x.l)) - 100;
   const d = E.addDays(last.d, last.d && new Date(last.d + "T00:00:00Z").getUTCDay() === 5 ? 3 : 1);
   const q = { price: sp + 300, low: sp - 20, high: sp + 400, open: sp + 200, ref: P, date: d.replace(/-/g, ""), time: "100000", symbol: "TXFL6-F", volume: 1000 };
   const R = E.analyze({ bars: b, settings: S0(), ohlc: true, historyComplete: true, quote: q, session: "day", now: Date.parse(d + "T10:00:30+08:00"),

@@ -103,7 +103,7 @@ test("假突破／假跌破辨識", () => {
 test("盤中未完成 K：v4 以即時評分判斷並標示；轉倉：資料可信度顯示轉倉後天數", () => {
   const bars = walk2(500, 7); bars.forEach((b, i) => { b.contract = i < 498 ? "202611" : "202612"; });
   const s = S0(), last = bars.at(-1).d, nd = E.nextTradingDays(last, 1)[0], now = Date.parse(nd + "T10:00:00+08:00"); s.scoreStrategy.useLive = true;
-  const q = { price: bars.at(-1).c * 1.01, open: bars.at(-1).c, high: bars.at(-1).c * 1.012, low: bars.at(-1).c * 0.998, ref: bars.at(-1).c, volume: 50000, date: nd.replace(/-/g, ""), time: "100000" };
+  const q = { price: bars.at(-1).c * 1.01, open: bars.at(-1).c, high: bars.at(-1).c * 1.012, low: bars.at(-1).c * 0.998, ref: bars.at(-1).c, volume: 50000, date: nd.replace(/-/g, ""), time: "100000", contract: "202612" };   // v4.3.1：已核對報價才用盤中判斷
   const R = E.analyze({ bars, quote: q, session: "day", settings: s, now, ohlc: true, historyComplete: true });
   assert.ok(!R.v4.error, R.v4.error); assert.equal(R.v4.basis, "live");
   assert.ok(R.v4.reliability.items.some(x => x.name === "日 K" && /未收盤/.test(x.v)));

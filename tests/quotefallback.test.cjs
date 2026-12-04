@@ -32,7 +32,8 @@ test("評分策略用盤中即時評分判斷；關閉 useLive 或沒有即時�
   const raw = E.parseDailyCsv(new TextDecoder("big5").decode(fs.readFileSync(path.join(__dirname, "fixtures/daily_cp950.csv"))));
   const bars = E.buildContinuous(raw, "full").bars, last = bars[bars.length - 1];
   const day = E.nextTradingDays(last.d, 1)[0], now = Date.parse(day + "T10:00:00+08:00");
-  const q = { price: last.c * 1.03, open: last.c, high: last.c * 1.035, low: last.c * 0.999, volume: 50000, date: day.replace(/-/g, ""), time: "100000" };
+  // v4.3.1：盤中正式判斷需要報價合約與歷史近月相同（已核對）
+  const q = { price: last.c * 1.03, open: last.c, high: last.c * 1.035, low: last.c * 0.999, volume: 50000, date: day.replace(/-/g, ""), time: "100000", contract: last.contract };
   const sL = E.clone(E.DEFAULTS); sL.scoreStrategy.useLive = true;   // v4.2 新安裝預設收盤判斷；此測試驗證選擇盤中時的行為
   const R = E.analyze({ bars, quote: q, quotes: { day: q }, session: "day", now, settings: sL, ohlc: true });
   assert.strictEqual(R.scoreStrategy.basis, "live"); assert.strictEqual(R.scoreStrategy.decisionScore, R.score); assert.ok(/即時評分/.test(R.advice.label)); assert.ok(R.advice.live);
