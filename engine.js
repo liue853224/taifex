@@ -1043,28 +1043,46 @@ const Engine = (() => {
      *  sinceMs：停損生效時間（持倉紀錄保存）；沒有 → 歷史觸發無法確認，只看現價。
      *  日 K 只有日盤（08:45～13:45）：生效時間落在某日盤中 → 該日高低點無法判斷先後；夜盤高低點不在日 K 內。合約不同的日子不比較。side：1 多單、-1 空單 */
     const stopCheck = (side, sp, pos) => {
+      /* v4.3：依「停損異動紀錄」逐段檢查（每段只檢查自己生效期間的價格），四種狀態：
+       *  hit（已確認觸及）／possible（可能觸及）／insufficient（資料不足）／notHit（尚未觸及）
+       *  每根 K 涵蓋的時間：全日 K＝前一交易日 15:00～當日 13:45（含夜盤、跨午夜）；日盤 K＝當日 08:45～13:45（夜盤不在資料內 → 資料不足）。
+       *  一根 K 只有高低點，無法知道先後順序：停損在這根 K 期間生效或變更 → 只能判為「可能觸及」，不推測。
+       *  合約不同的日子不比較；報價未驗證時，現價觸及只算「可能觸及」。觸發不代表成交，也不改動持倉。 */
       if (!isNum(sp)) return null;
-      const hit = x => (side > 0 ? x <= sp : x >= sp), ext = (b, j) => (side > 0 ? b.l : b.h) - (bars[j].adj || 0), pc = pos.contract || null, out = { hit: false, notes: [] };
-      const word = side > 0 ? "最低" : "最高";
-      if (hit(P)) return { hit: true, why: `現價 ${P} ${side > 0 ? "≤" : "≥"} 停損 ${sp}` };
-      const sinceMs = pos.stopSince ? Date.parse(pos.stopSince) : NaN;
-      if (!isFinite(sinceMs)) { out.noSince = true; out.notes.push("停損沒有保存生效時間：歷史觸發無法確認（只用現價判斷）；請在「我的部位」修改停損並填生效時間"); return out; }
-      const sd = new Date(sinceMs + 8 * 3600e3).toISOString().slice(0, 10);
-      let j0 = bars.findIndex(b => b.d >= sd); if (j0 < 0) j0 = t + 1;
-      for (let j = j0; j <= t; j++) {
-        const b = bars[j], liveBar = j === t && !!b.partial;
-        if (pc && b.contract && b.contract !== pc) { out.notes.push(`${b.d} 的資料是 ${b.contract} 合約，與持倉 ${pc} 不同，未比較`); continue; }
-        const x = liveBar ? (side > 0 ? (q && isNum(q.low) ? q.low : null) : (q && isNum(q.high) ? q.high : null)) : ext(b, j);
-        // 這根 K 涵蓋的時間：完整日 K＝當日日盤；盤中 K＝從前一交易日 15:00（夜盤開始）到現在
-        const start = liveBar ? (j > 0 ? Date.parse(bars[j - 1].d + "T15:00:00+08:00") : -Infinity) : Date.parse(b.d + "T08:45:00+08:00"), end = liveBar ? Infinity : Date.parse(b.d + "T13:45:00+08:00");
-        if (end <= sinceMs) continue;   // 整根都在停損生效之前
-        if (!isNum(x) || !hit(x)) continue;
-        if (start < sinceMs) { out.hit = null; out.notes.push(`${b.d}${liveBar ? "（今日盤中）" : ""}${word}價 ${r2(x)} 曾越過停損，但停損在當日才生效，${liveBar ? "盤中高低點" : "日 K"}無法判斷發生在生效前或後`); continue; }
-        return { hit: true, why: `${b.d}${liveBar ? "（今日盤中）" : ""} ${word}價 ${r2(x)} 曾越過停損 ${sp}（停損生效後；之後可能已反彈）` };
+      const hitF = (x, p) => (side > 0 ? x <= p : x >= p), pc = pos.contract || null, word = side > 0 ? "最低" : "最高";
+      const out = { hit: false, status: "notHit", notes: [] }, flag = (st, note) => {
+        const rank = { notHit: 0, insufficient: 1, possible: 2, hit: 3 };
+        if (rank[st] > rank[out.status]) out.status = st; if (note && out.notes.length < 6) out.notes.push(note);
+      };
+      if (hitF(P, sp)) {
+        if (yUnv) flag("possible", `現價 ${P} ${side > 0 ? "≤" : "≥"} 停損 ${sp}，但報價來源未驗證，請以券商報價確認`);
+        else return { hit: true, status: "hit", why: `現價 ${P} ${side > 0 ? "≤" : "≥"} 停損 ${sp}`, notes: [] };
       }
-      if (out.hit === false) out.notes.push("夜盤高低點不在日 K 資料內，未檢查");
+      const segs = (Array.isArray(pos.stopLog) && pos.stopLog.length ? pos.stopLog : pos.stopSince ? [{ price: sp, since: pos.stopSince, until: null }] : [])
+        .map(g => ({ p: g.price, a: Date.parse(g.since), z: g.until ? Date.parse(g.until) : Infinity })).filter(g => isNum(g.p) && isFinite(g.a) && g.z > g.a);
+      if (!segs.length) { out.noSince = true; flag("insufficient", "停損沒有保存生效時間：歷史觸發無法確認（只用現價判斷）；請在「我的部位」修改停損並填生效時間"); out.hit = out.status === "possible" ? null : false; return out; }
+      const a0 = Math.min(...segs.map(g => g.a)), tp = (d, hm) => Date.parse(`${d}T${hm}:00+08:00`);
+      let nightGap = false;
+      for (let j = 0; j <= t; j++) {
+        const b = bars[j], liveBar = j === t && !!b.partial;
+        const ws = liveBar || full ? (j > 0 ? tp(bars[j - 1].d, "15:00") : tp(b.d, "08:45") - 18 * 3600e3) : tp(b.d, "08:45"), we = liveBar ? Infinity : tp(b.d, "13:45");
+        if (we <= a0) continue;
+        if (!full && !liveBar && j > 0 && tp(bars[j - 1].d, "15:00") < we && tp(b.d, "05:00") > a0) nightGap = true;   // 日盤 K：前一晚夜盤不在資料內
+        const on = segs.filter(g => g.a < we && g.z > ws); if (!on.length) continue;
+        if (pc && b.contract && b.contract !== pc) { flag("insufficient", `${b.d} 的資料是 ${b.contract} 合約，與持倉 ${pc} 不同，未比較`); continue; }
+        const x = liveBar ? (side > 0 ? (q && isNum(q.low) ? q.low : null) : (q && isNum(q.high) ? q.high : null)) : (side > 0 ? b.l : b.h) - (b.adj || 0);
+        if (!isNum(x)) { flag("insufficient", `${b.d}${liveBar ? "（今日盤中）" : ""} 沒有${word}價`); continue; }
+        const tag = `${b.d}${liveBar ? "（今日盤中）" : ""}`, hits = on.filter(g => hitF(x, g.p)); if (!hits.length) continue;
+        const whole = hits.find(g => g.a <= ws && g.z >= we);
+        if (whole && on.length === 1 && !(liveBar && yUnv)) return { hit: true, status: "hit", why: `${tag} ${word}價 ${r2(x)} 曾越過停損 ${r2(whole.p)}（當時生效的停損；之後可能已反彈）`, notes: out.notes };
+        flag("possible", `${tag} ${word}價 ${r2(x)} 越過停損 ${r2(hits[0].p)}，但${liveBar && yUnv ? "報價來源未驗證" : "停損在這根 K 期間生效或變更，K 棒無法判斷先後"}`);
+      }
+      if (nightGap) flag("insufficient", "目前是日盤 K：夜盤高低點不在資料內，夜盤是否觸及無法確認");
+      out.hit = out.status === "possible" ? null : false;   // 相容舊欄位：true＝已確認、null＝可能、false＝未確認觸及
       return out;
     };
+    const STOP_LBL = { hit: "已確認觸及", possible: "可能觸及", insufficient: "資料不足", notHit: "尚未觸及" };
+    const stopCheckR = (side, sp, pos) => { const r = stopCheck(side, sp, pos); if (r) sig.stopStatus = { status: r.status, label: STOP_LBL[r.status], stop: sp, why: r.why || null, notes: r.notes || [], note: "停損觸發只是提醒，不代表已成交；持倉不會自動變更" }; return r; };
     // 使用者實際多單的停損：以「我的部位」保存的停損為準（使用者確認過的值）；沒有保存時才依進場 ATR 推算並標示
     let pstop = null;
     if (posIn) {
@@ -1091,8 +1109,8 @@ const Engine = (() => {
       // 空單：本策略只做多，不提供空單的回補或加碼建議；只揭露停損與損益（停損用「我的部位」保存的值）
       const sp = isNum(posShort.stopCurrent) ? posShort.stopCurrent : isNum(posShort.stopInitial) ? posShort.stopInitial : null, conds = [];
       if (sp == null) conds.push({ key: "noStop", label: "沒有停損", why: "空單沒有保存停損" });
-      else if (unreliable) conds.push({ key: "stopUnknown", label: "無法確認是否觸及停損", why: `已保存停損 ${sp}；資料過期或狀態未知` });
-      else { const sc = stopCheck(-1, sp, posShort); if (sc && sc.hit) conds.push({ key: "stopHit", label: "空單觸及停損", why: sc.why });
+      else if (unreliable) { conds.push({ key: "stopUnknown", label: "無法確認是否觸及停損", why: `已保存停損 ${sp}；資料過期或狀態未知` }); sig.stopStatus = { status: "insufficient", label: "資料不足", stop: sp, notes: ["資料過期或狀態未知"] }; }
+      else { const sc = stopCheckR(-1, sp, posShort); if (sc && sc.hit) conds.push({ key: "stopHit", label: "空單觸及停損", why: sc.why });
         else if (sc && sc.noSince) conds.push({ key: "stopHistUnknown", label: "歷史觸發無法確認", why: sc.notes.join("；") });
         else if (sc && sc.hit === null) conds.push({ key: "stopUnknown", label: "無法確認是否觸及停損", why: sc.notes.join("；") }); }
       const pnl = r2(posShort.avg - P);
@@ -1103,8 +1121,8 @@ const Engine = (() => {
     } else if (posIn) {
       // 持倉時：各項條件分開列出，不自行決定優先順序（規則待使用者確認）
       const sp = pstop.current, conds = [];
-      if (sp != null) { if (unreliable) conds.push({ key: "stopUnknown", label: "無法確認是否觸及停損", why: `已保存停損 ${sp}；資料過期或狀態未知，請以券商報價確認` });
-        else { const sc = stopCheck(1, sp, posIn); if (sc && sc.hit) conds.push({ key: "stopHit", label: "觸及停損", why: sc.why });
+      if (sp != null) { if (unreliable) { conds.push({ key: "stopUnknown", label: "無法確認是否觸及停損", why: `已保存停損 ${sp}；資料過期或狀態未知，請以券商報價確認` }); sig.stopStatus = { status: "insufficient", label: "資料不足", stop: sp, notes: ["資料過期或狀態未知"] }; }
+        else { const sc = stopCheckR(1, sp, posIn); if (sc && sc.hit) conds.push({ key: "stopHit", label: "觸及停損", why: sc.why });
           else if (sc && sc.noSince) conds.push({ key: "stopHistUnknown", label: "歷史觸發無法確認", why: sc.notes.join("；") });
           else if (sc && sc.hit === null) conds.push({ key: "stopUnknown", label: "無法確認是否觸及停損", why: sc.notes.join("；") }); } }
       else conds.push({ key: "noStop", label: "停損未設定", why: pstop.atrSource });

@@ -1851,28 +1851,46 @@ const Engine = (() => {
      *  sinceMs：停損生效時間（持倉紀錄保存）；沒有 → 歷史觸發無法確認，只看現價。
      *  日 K 只有日盤（08:45～13:45）：生效時間落在某日盤中 → 該日高低點無法判斷先後；夜盤高低點不在日 K 內。合約不同的日子不比較。side：1 多單、-1 空單 */
     const stopCheck = (side, sp, pos) => {
+      /* v4.3：依「停損異動紀錄」逐段檢查（每段只檢查自己生效期間的價格），四種狀態：
+       *  hit（已確認觸及）／possible（可能觸及）／insufficient（資料不足）／notHit（尚未觸及）
+       *  每根 K 涵蓋的時間：全日 K＝前一交易日 15:00～當日 13:45（含夜盤、跨午夜）；日盤 K＝當日 08:45～13:45（夜盤不在資料內 → 資料不足）。
+       *  一根 K 只有高低點，無法知道先後順序：停損在這根 K 期間生效或變更 → 只能判為「可能觸及」，不推測。
+       *  合約不同的日子不比較；報價未驗證時，現價觸及只算「可能觸及」。觸發不代表成交，也不改動持倉。 */
       if (!isNum(sp)) return null;
-      const hit = x => (side > 0 ? x <= sp : x >= sp), ext = (b, j) => (side > 0 ? b.l : b.h) - (bars[j].adj || 0), pc = pos.contract || null, out = { hit: false, notes: [] };
-      const word = side > 0 ? "最低" : "最高";
-      if (hit(P)) return { hit: true, why: `現價 ${P} ${side > 0 ? "≤" : "≥"} 停損 ${sp}` };
-      const sinceMs = pos.stopSince ? Date.parse(pos.stopSince) : NaN;
-      if (!isFinite(sinceMs)) { out.noSince = true; out.notes.push("停損沒有保存生效時間：歷史觸發無法確認（只用現價判斷）；請在「我的部位」修改停損並填生效時間"); return out; }
-      const sd = new Date(sinceMs + 8 * 3600e3).toISOString().slice(0, 10);
-      let j0 = bars.findIndex(b => b.d >= sd); if (j0 < 0) j0 = t + 1;
-      for (let j = j0; j <= t; j++) {
-        const b = bars[j], liveBar = j === t && !!b.partial;
-        if (pc && b.contract && b.contract !== pc) { out.notes.push(`${b.d} 的資料是 ${b.contract} 合約，與持倉 ${pc} 不同，未比較`); continue; }
-        const x = liveBar ? (side > 0 ? (q && isNum(q.low) ? q.low : null) : (q && isNum(q.high) ? q.high : null)) : ext(b, j);
-        // 這根 K 涵蓋的時間：完整日 K＝當日日盤；盤中 K＝從前一交易日 15:00（夜盤開始）到現在
-        const start = liveBar ? (j > 0 ? Date.parse(bars[j - 1].d + "T15:00:00+08:00") : -Infinity) : Date.parse(b.d + "T08:45:00+08:00"), end = liveBar ? Infinity : Date.parse(b.d + "T13:45:00+08:00");
-        if (end <= sinceMs) continue;   // 整根都在停損生效之前
-        if (!isNum(x) || !hit(x)) continue;
-        if (start < sinceMs) { out.hit = null; out.notes.push(`${b.d}${liveBar ? "（今日盤中）" : ""}${word}價 ${r2(x)} 曾越過停損，但停損在當日才生效，${liveBar ? "盤中高低點" : "日 K"}無法判斷發生在生效前或後`); continue; }
-        return { hit: true, why: `${b.d}${liveBar ? "（今日盤中）" : ""} ${word}價 ${r2(x)} 曾越過停損 ${sp}（停損生效後；之後可能已反彈）` };
+      const hitF = (x, p) => (side > 0 ? x <= p : x >= p), pc = pos.contract || null, word = side > 0 ? "最低" : "最高";
+      const out = { hit: false, status: "notHit", notes: [] }, flag = (st, note) => {
+        const rank = { notHit: 0, insufficient: 1, possible: 2, hit: 3 };
+        if (rank[st] > rank[out.status]) out.status = st; if (note && out.notes.length < 6) out.notes.push(note);
+      };
+      if (hitF(P, sp)) {
+        if (yUnv) flag("possible", `現價 ${P} ${side > 0 ? "≤" : "≥"} 停損 ${sp}，但報價來源未驗證，請以券商報價確認`);
+        else return { hit: true, status: "hit", why: `現價 ${P} ${side > 0 ? "≤" : "≥"} 停損 ${sp}`, notes: [] };
       }
-      if (out.hit === false) out.notes.push("夜盤高低點不在日 K 資料內，未檢查");
+      const segs = (Array.isArray(pos.stopLog) && pos.stopLog.length ? pos.stopLog : pos.stopSince ? [{ price: sp, since: pos.stopSince, until: null }] : [])
+        .map(g => ({ p: g.price, a: Date.parse(g.since), z: g.until ? Date.parse(g.until) : Infinity })).filter(g => isNum(g.p) && isFinite(g.a) && g.z > g.a);
+      if (!segs.length) { out.noSince = true; flag("insufficient", "停損沒有保存生效時間：歷史觸發無法確認（只用現價判斷）；請在「我的部位」修改停損並填生效時間"); out.hit = out.status === "possible" ? null : false; return out; }
+      const a0 = Math.min(...segs.map(g => g.a)), tp = (d, hm) => Date.parse(`${d}T${hm}:00+08:00`);
+      let nightGap = false;
+      for (let j = 0; j <= t; j++) {
+        const b = bars[j], liveBar = j === t && !!b.partial;
+        const ws = liveBar || full ? (j > 0 ? tp(bars[j - 1].d, "15:00") : tp(b.d, "08:45") - 18 * 3600e3) : tp(b.d, "08:45"), we = liveBar ? Infinity : tp(b.d, "13:45");
+        if (we <= a0) continue;
+        if (!full && !liveBar && j > 0 && tp(bars[j - 1].d, "15:00") < we && tp(b.d, "05:00") > a0) nightGap = true;   // 日盤 K：前一晚夜盤不在資料內
+        const on = segs.filter(g => g.a < we && g.z > ws); if (!on.length) continue;
+        if (pc && b.contract && b.contract !== pc) { flag("insufficient", `${b.d} 的資料是 ${b.contract} 合約，與持倉 ${pc} 不同，未比較`); continue; }
+        const x = liveBar ? (side > 0 ? (q && isNum(q.low) ? q.low : null) : (q && isNum(q.high) ? q.high : null)) : (side > 0 ? b.l : b.h) - (b.adj || 0);
+        if (!isNum(x)) { flag("insufficient", `${b.d}${liveBar ? "（今日盤中）" : ""} 沒有${word}價`); continue; }
+        const tag = `${b.d}${liveBar ? "（今日盤中）" : ""}`, hits = on.filter(g => hitF(x, g.p)); if (!hits.length) continue;
+        const whole = hits.find(g => g.a <= ws && g.z >= we);
+        if (whole && on.length === 1 && !(liveBar && yUnv)) return { hit: true, status: "hit", why: `${tag} ${word}價 ${r2(x)} 曾越過停損 ${r2(whole.p)}（當時生效的停損；之後可能已反彈）`, notes: out.notes };
+        flag("possible", `${tag} ${word}價 ${r2(x)} 越過停損 ${r2(hits[0].p)}，但${liveBar && yUnv ? "報價來源未驗證" : "停損在這根 K 期間生效或變更，K 棒無法判斷先後"}`);
+      }
+      if (nightGap) flag("insufficient", "目前是日盤 K：夜盤高低點不在資料內，夜盤是否觸及無法確認");
+      out.hit = out.status === "possible" ? null : false;   // 相容舊欄位：true＝已確認、null＝可能、false＝未確認觸及
       return out;
     };
+    const STOP_LBL = { hit: "已確認觸及", possible: "可能觸及", insufficient: "資料不足", notHit: "尚未觸及" };
+    const stopCheckR = (side, sp, pos) => { const r = stopCheck(side, sp, pos); if (r) sig.stopStatus = { status: r.status, label: STOP_LBL[r.status], stop: sp, why: r.why || null, notes: r.notes || [], note: "停損觸發只是提醒，不代表已成交；持倉不會自動變更" }; return r; };
     // 使用者實際多單的停損：以「我的部位」保存的停損為準（使用者確認過的值）；沒有保存時才依進場 ATR 推算並標示
     let pstop = null;
     if (posIn) {
@@ -1899,8 +1917,8 @@ const Engine = (() => {
       // 空單：本策略只做多，不提供空單的回補或加碼建議；只揭露停損與損益（停損用「我的部位」保存的值）
       const sp = isNum(posShort.stopCurrent) ? posShort.stopCurrent : isNum(posShort.stopInitial) ? posShort.stopInitial : null, conds = [];
       if (sp == null) conds.push({ key: "noStop", label: "沒有停損", why: "空單沒有保存停損" });
-      else if (unreliable) conds.push({ key: "stopUnknown", label: "無法確認是否觸及停損", why: `已保存停損 ${sp}；資料過期或狀態未知` });
-      else { const sc = stopCheck(-1, sp, posShort); if (sc && sc.hit) conds.push({ key: "stopHit", label: "空單觸及停損", why: sc.why });
+      else if (unreliable) { conds.push({ key: "stopUnknown", label: "無法確認是否觸及停損", why: `已保存停損 ${sp}；資料過期或狀態未知` }); sig.stopStatus = { status: "insufficient", label: "資料不足", stop: sp, notes: ["資料過期或狀態未知"] }; }
+      else { const sc = stopCheckR(-1, sp, posShort); if (sc && sc.hit) conds.push({ key: "stopHit", label: "空單觸及停損", why: sc.why });
         else if (sc && sc.noSince) conds.push({ key: "stopHistUnknown", label: "歷史觸發無法確認", why: sc.notes.join("；") });
         else if (sc && sc.hit === null) conds.push({ key: "stopUnknown", label: "無法確認是否觸及停損", why: sc.notes.join("；") }); }
       const pnl = r2(posShort.avg - P);
@@ -1911,8 +1929,8 @@ const Engine = (() => {
     } else if (posIn) {
       // 持倉時：各項條件分開列出，不自行決定優先順序（規則待使用者確認）
       const sp = pstop.current, conds = [];
-      if (sp != null) { if (unreliable) conds.push({ key: "stopUnknown", label: "無法確認是否觸及停損", why: `已保存停損 ${sp}；資料過期或狀態未知，請以券商報價確認` });
-        else { const sc = stopCheck(1, sp, posIn); if (sc && sc.hit) conds.push({ key: "stopHit", label: "觸及停損", why: sc.why });
+      if (sp != null) { if (unreliable) { conds.push({ key: "stopUnknown", label: "無法確認是否觸及停損", why: `已保存停損 ${sp}；資料過期或狀態未知，請以券商報價確認` }); sig.stopStatus = { status: "insufficient", label: "資料不足", stop: sp, notes: ["資料過期或狀態未知"] }; }
+        else { const sc = stopCheckR(1, sp, posIn); if (sc && sc.hit) conds.push({ key: "stopHit", label: "觸及停損", why: sc.why });
           else if (sc && sc.noSince) conds.push({ key: "stopHistUnknown", label: "歷史觸發無法確認", why: sc.notes.join("；") });
           else if (sc && sc.hit === null) conds.push({ key: "stopUnknown", label: "無法確認是否觸及停損", why: sc.notes.join("；") }); } }
       else conds.push({ key: "noStop", label: "停損未設定", why: pstop.atrSource });
@@ -2221,14 +2239,17 @@ const Backtest = (() => {
     const SR = cfg.scale || null;   // 加碼／減碼（v4.2，使用者定義的規則 B／B）：{ add: bool, reduce: bool, ADDBRK[], SUPLO[], dropPts, profitATR, bufATR }
     const trades = [], equity = [], stats = { canceled: 0, marginFail: 0, cancelLog: [] };
     const tradeCost = (i, px, lots) => lots * (cfg.commission + cfg.taxRate * raw(i, px) * mult);
+    // 成交帳本：每筆部位的進場／加碼／減碼／轉倉／出場與成本；交易淨損益＝全部已實現毛損益 − 全部成本（與資金變化一致）
+    const led = (type, i, lots, px, cost, gross = 0) => { pos.fills.push({ type, date: bars[i].d, lots, price: px == null ? null : r2(raw(i, px)), cost: Math.round(cost), gross: Math.round(gross) }); };
     const exit = (i, px, reason) => {
-      const pts = px - pos.entryPx, cost = tradeCost(i, px, pos.lots);
-      cash += pts * mult * pos.lots - cost; pos.cost += cost;
+      const pts = px - pos.entryPx, cost = tradeCost(i, px, pos.lots), g = pts * mult * pos.lots;
+      cash += g - cost; pos.cost += cost; pos.grossR = (pos.grossR || 0) + g; led("exit", i, pos.lots, px, cost, g);
+      const lotsAll = pos.lots + (pos.reducedLots || 0);
       trades.push({ strategy: pos.name, key: pos.key, signalDate: bars[pos.signalIdx].d, entryDate: bars[pos.entryIdx].d, entryPrice: r2(raw(pos.entryIdx, pos.entryPx)),
         exitDate: bars[i].d, exitPrice: r2(raw(i, px)), lots: pos.lots, rule: pos.rule || null, scoreAtEntry: SC[pos.signalIdx], atrAtEntry: r2(ctx.atr[pos.signalIdx]),
         stop0: pos.stop0 == null ? null : r2(raw(pos.signalIdx, pos.stop0)), target0: pos.target0 == null ? null : r2(raw(pos.signalIdx, pos.target0)), rrEst: pos.rrEst,
-        lots0: pos.lots0, added: !!pos.added, reduced: pos.reduced || 0, scaleRealized: Math.round(pos.realized || 0),
-        points: r2(pts), gross: Math.round(pts * mult * pos.lots), cost: Math.round(pos.cost), net: Math.round(pts * mult * pos.lots - pos.cost),
+        lots0: pos.lots0, lotsMax: pos.lotsMax || pos.lots0, added: !!pos.added, reduced: pos.reduced || 0, scaleRealized: Math.round(pos.realized || 0),
+        points: r2(pts), gross: Math.round(pos.grossR), cost: Math.round(pos.cost), net: Math.round(pos.grossR - pos.cost), lastLegNet: Math.round(g - cost), fills: pos.fills, lotsTraded: lotsAll,
         slippageCost: Math.round(cfg.slip * mult * pos.lots * (2 + 2 * pos.rolls)), holdDays: i - pos.entryIdx + 1, rolls: pos.rolls, reason });
       pos = null;
     };
@@ -2237,7 +2258,7 @@ const Backtest = (() => {
       // 1. 轉倉
       if (pos && i > pos.entryIdx && b.contract && bars[i - 1].contract && b.contract !== bars[i - 1].contract) {
         const c = pos.lots * (2 * cfg.commission + cfg.taxRate * mult * (raw(i - 1, C[i - 1]) + raw(i, b.o))) + 2 * cfg.slip * mult * pos.lots;
-        cash -= c; pos.cost += c; pos.rolls++;
+        cash -= c; pos.cost += c; pos.rolls++; led("roll", i, pos.lots, b.o, c);
       }
       // 2. 收盤型出場 → 今日開盤
       if (pos && pendExit) { exit(i, b.o - cfg.slip, pendExit); pendExit = null; }
@@ -2246,7 +2267,8 @@ const Backtest = (() => {
         const g = pendScale; pendScale = null;
         if (g.type === "reduce" && pos.lots >= 2) {
           const n = Math.floor(pos.lots / 2), px = b.o - cfg.slip, pts = px - pos.entryPx, cost = tradeCost(i, px, n);
-          cash += pts * mult * n - cost; pos.realized = (pos.realized || 0) + pts * mult * n - cost; pos.lots -= n; pos.reduced = (pos.reduced || 0) + 1;
+          cash += pts * mult * n - cost; pos.realized = (pos.realized || 0) + pts * mult * n - cost; pos.grossR = (pos.grossR || 0) + pts * mult * n; pos.cost += cost;
+          pos.lots -= n; pos.reduced = (pos.reduced || 0) + 1; pos.reducedLots = (pos.reducedLots || 0) + n; led("reduce", i, n, px, cost, pts * mult * n);
           stats.scaleLog = stats.scaleLog || []; stats.scaleLog.push({ date: b.d, type: "減碼", lots: n, price: r2(raw(i, px)), why: g.why });
         } else if (g.type === "add" && !pos.added) {
           const px = b.o + cfg.slip, A = ctx.atr[g.signalIdx] || 0;
@@ -2261,7 +2283,7 @@ const Backtest = (() => {
               while (add > 0 && lossAt(add) > cfg.maxLossNT) add--;
             }
             if (add >= 1) { const avg = (pos.entryPx * pos.lots + px * add) / (pos.lots + add), cst = tradeCost(i, px, add); cash -= cst; pos.cost += cst;
-              pos.entryPx = avg; pos.lots += add; pos.added = true; pos.stop = Math.max(pos.stop ?? -Infinity, Math.max(avg, isNum(sup) ? sup - (SR.bufATR ?? 0.5) * A : -Infinity));
+              pos.entryPx = avg; pos.lots += add; pos.added = true; pos.lotsMax = Math.max(pos.lotsMax || pos.lots0, pos.lots); led("add", i, add, px, cst); pos.stop = Math.max(pos.stop ?? -Infinity, Math.max(avg, isNum(sup) ? sup - (SR.bufATR ?? 0.5) * A : -Infinity));
               stats.scaleLog = stats.scaleLog || []; stats.scaleLog.push({ date: b.d, type: "加碼", lots: add, price: r2(raw(i, px)), stop: r2(raw(i, pos.stop)), why: g.why }); }
             else { stats.scaleLog = stats.scaleLog || []; stats.scaleLog.push({ date: b.d, type: "加碼取消", why: "單筆最大虧損不足以加碼" }); }
           }
@@ -2285,7 +2307,7 @@ const Backtest = (() => {
           if (isNum(margin) && margin > 0) lots = Math.min(lots, Math.floor(eqPrev / margin));
           if (lots < 1) { stats.marginFail++; stats.cancelLog.push({ date: b.d, strategy: g.name, reason: lossCap === 0 ? (perLot == null ? "沒有停損，無法依單筆最大虧損計算口數" : "單筆最大虧損不足以建立 1 口") : "保證金或單筆風險上限不足以建立 1 口" }); }
           else { const cst = tradeCost(i, px, lots); cash -= cst;
-            pos = { ...g, entryIdx: i, entryPx: px, lots, lots0: lots, cost: cst, rolls: 0, stop0: g.stop, target0: g.target }; }
+            pos = { ...g, entryIdx: i, entryPx: px, lots, lots0: lots, cost: cst, rolls: 0, stop0: g.stop, target0: g.target, grossR: 0, fills: [] }; led("entry", i, lots, px, cst); }
         }
       }
       // 4. 盤中出場
@@ -2350,11 +2372,16 @@ const Backtest = (() => {
       peak = Math.max(peak, eq);
       equity.push({ d: b.d, eq: Math.round(eq), dd: Math.round(peak - eq), ddPct: r2((peak - eq) / peak * 100), inPos: !!pos, close: C[i], raw: r2(raw(i, C[i])) });
     }
-    const openPosition = pos ? { signalDate: bars[pos.signalIdx].d, entryDate: bars[pos.entryIdx].d, entryPrice: r2(raw(pos.entryIdx, pos.entryPx)), entryPxAdj: pos.entryPx, entryIdx: pos.entryIdx,
+    const unreal = pos ? (C[i1] - pos.entryPx) * mult * pos.lots : 0;
+    const openPosition = pos ? { unrealizedGross: Math.round(unreal), realizedGross: Math.round(pos.grossR || 0), costsPaid: Math.round(pos.cost), netSoFar: Math.round((pos.grossR || 0) + unreal - pos.cost), lots: pos.lots, fills: pos.fills, signalDate: bars[pos.signalIdx].d, entryDate: bars[pos.entryIdx].d, entryPrice: r2(raw(pos.entryIdx, pos.entryPx)), entryPxAdj: pos.entryPx, entryIdx: pos.entryIdx,
       stop: pos.stop == null ? null : r2(raw(i1, pos.stop)), stopAdj: pos.stop, stop0: pos.stop0 == null ? null : r2(raw(pos.entryIdx, pos.stop0)), atrAtSignal: r2(ctx.atr[pos.signalIdx]), trailed: !!pos.trailed,
       rule: pos.rule || null, entryScore: pos.rule === "cross" ? pos.entryScore : null, reached: pos.rule === "cross" ? !!pos.reached : null } : null;
     const pending = pendExit ? { type: "exit", reason: pendExit, signalDate: bars[i1].d } : pendEntry ? { type: "entry", rule: pendEntry.rule || null, signalDate: bars[pendEntry.signalIdx].d, score: SC[pendEntry.signalIdx] } : null;
-    return { openPosition, pending, cfg: { ...cfg, COV: undefined, OK: undefined, RAW: undefined, KEY: undefined, GATE: undefined, mult, marginPerLot: margin }, trades, equity, stats, metrics: metrics(cfg.capital, trades, equity, stats), monthly: monthly(cfg.capital, equity), warnings: warn };
+    // 帳務核對：已平倉交易淨損益加總 ＋ 未平倉部位（已實現－已付成本＋未實現）＝ 期末資金 − 期初資金
+    const endEq = equity.length ? equity[equity.length - 1].eq : cfg.capital, tradeSum = trades.reduce((a, t) => a + t.net, 0), openNet = openPosition ? openPosition.netSoFar : 0;
+    const ledger = { tradeNetSum: Math.round(tradeSum), openNet, equityChange: Math.round(endEq - cfg.capital), diff: Math.round(endEq - cfg.capital - tradeSum - openNet) };
+    if (Math.abs(ledger.diff) > Math.max(2, trades.length)) warn.push(`帳務核對差額 ${ledger.diff} 元（交易淨損益加總與資金變化不一致）`);
+    return { openPosition, pending, ledger, cfg: { ...cfg, COV: undefined, OK: undefined, RAW: undefined, KEY: undefined, GATE: undefined, mult, marginPerLot: margin }, trades, equity, stats, metrics: metrics(cfg.capital, trades, equity, stats), monthly: monthly(cfg.capital, equity), warnings: warn };
   }
 
   /** 加碼／減碼用的序列：ADDBRK[i]＝收盤突破「前一日」最近有效壓力區的上緣；SUPLO[i]＝當日最近有效支撐區下緣（加碼後停損用）。
@@ -2880,6 +2907,7 @@ const Positions = (() => {
     const st = p.stop || {};
     for (const k of ["initial", "current"]) if (st[k] != null && (!isNum(st[k]) || st[k] <= 0)) e.push(`停損（${k === "initial" ? "初始" : "目前"}）必須是正數或空白`);
     if (st.currentSince != null && isNaN(Date.parse(st.currentSince))) e.push("停損生效時間格式錯誤");
+    if (st.log != null && (!Array.isArray(st.log) || st.log.some(x => !x || !isNum(x.price) || x.price <= 0 || isNaN(Date.parse(x.since)) || (x.until != null && isNaN(Date.parse(x.until)))))) e.push("停損異動紀錄格式錯誤");
     if (st.method === "atr" && (!isNum(st.atr) || st.atr <= 0 || !isNum(st.atrMult) || st.atrMult <= 0)) e.push("ATR 停損需要保存當時採用的 ATR 與倍數");
     if (p.entryRule != null && !["score", "cross", "manual"].includes(p.entryRule)) e.push("進場依據必須是評分達標、評分負轉正或自行判斷");
     if (p.entryRule === "cross" && p.entryScore != null && !isNum(p.entryScore)) e.push("負轉正的進場評分必須是數字");
@@ -2903,6 +2931,22 @@ const Positions = (() => {
     }
     return { store: st, migrated: true };
   }
+  /** 停損異動紀錄（v4.3）：[{ price, since, until, reason, at }]，until＝null 表示目前生效。
+   *  舊資料沒有紀錄時，用 current＋currentSince 組成一筆（legacy），不改寫已保存的資料。 */
+  function stopLog(p) {
+    const st = p && p.stop || {};
+    if (Array.isArray(st.log) && st.log.length) return st.log;
+    return isNum(st.current) && st.currentSince ? [{ price: st.current, since: st.currentSince, until: null, reason: "舊資料（只有目前停損與生效時間）", legacy: true }] : [];
+  }
+  /** 停損改變時：結束目前生效的紀錄、加入新紀錄（最多保留 200 筆） */
+  function logStop(stop, oldLog, now, reason) {
+    const log = (oldLog || []).map(x => ({ ...x })).filter(x => !x.legacy || isNum(x.price));
+    const cur = log.length ? log[log.length - 1] : null, since = stop.currentSince || now;
+    if (cur && cur.until == null && (cur.price !== stop.current || cur.since !== since)) cur.until = since;
+    if (isNum(stop.current) && (!cur || cur.until != null)) log.push({ price: stop.current, since, until: null, reason: reason || "修改停損", at: now });
+    for (const x of log) delete x.legacy;
+    return log.slice(-200);
+  }
   const touch = (st, now) => { st.updatedAt = now || new Date().toISOString(); return st; };
   const clone = o => JSON.parse(JSON.stringify(o));
 
@@ -2916,6 +2960,7 @@ const Positions = (() => {
       fills: [{ type: "open", time: p.openedAt, lots: p.lots, price: p.avg }], updatedAt: now, paramsVersion: meta.paramsVersion || null, strategyVersion: meta.strategyVersion || null };
     // 停損生效時間（v4.2）：開倉時設定的停損從成交時間起生效
     pos.stop.currentSince = isNum(pos.stop.current) ? (p.stop && p.stop.currentSince) || p.openedAt : null;
+    pos.stop.log = isNum(pos.stop.current) ? [{ price: pos.stop.current, since: pos.stop.currentSince, until: null, reason: "建立持倉", at: now }] : [];
     const err = validate(pos); if (err.length) return { error: err };
     if (meta.single !== false && st.positions.length) return { error: ["目前已有一筆持倉；同時保存多筆持倉的規則還沒確定，請先平倉或修改現有持倉"] };
     st.positions.push(pos); return { store: touch(st, now), position: pos };
@@ -2929,6 +2974,10 @@ const Positions = (() => {
     if (changes.stop && changes.stop.currentSince) p.stop.currentSince = changes.stop.currentSince;   // 使用者指定生效時間
     else if (changes.stop && "current" in changes.stop && changes.stop.current !== oldCur) p.stop.currentSince = isNum(p.stop.current) ? now : null;
     if (!isNum(p.stop.current)) p.stop.currentSince = null;
+    // 停損價格或生效時間有變動 → 寫入異動紀錄（舊資料第一次修改時，把原本的停損補成一筆紀錄）
+    const old = st.positions[k], oldLog = stopLog(old);
+    if ((old.stop || {}).current !== p.stop.current || (old.stop || {}).currentSince !== p.stop.currentSince) p.stop.log = logStop(p.stop, oldLog, now, meta.stopReason);
+    else if (!Array.isArray(p.stop.log)) p.stop.log = oldLog.map(x => { const y = { ...x }; delete y.legacy; return y; });
     delete p.needsReview;
     const err = validate(p); if (err.length) return { error: err };
     st.positions[k] = p; return { store: touch(st, now), position: p };
@@ -2999,9 +3048,9 @@ const Positions = (() => {
   function toEngine(p) {
     if (!p) return null;
     return { side: p.side, avg: p.avg, lots: p.lots, date: p.openedAtKnown === false ? null : String(p.openedAt).slice(0, 10), atr: p.stop && p.stop.atr, contract: p.contract,
-      stopInitial: p.stop && p.stop.initial, stopCurrent: p.stop && p.stop.current, stopSince: p.stop && p.stop.currentSince || null, product: p.product, entryRule: p.entryRule || null, entryScore: isNum(p.entryScore) ? p.entryScore : null };
+      stopInitial: p.stop && p.stop.initial, stopCurrent: p.stop && p.stop.current, stopSince: p.stop && p.stop.currentSince || null, stopLog: stopLog(p), product: p.product, entryRule: p.entryRule || null, entryScore: isNum(p.entryScore) ? p.entryScore : null };
   }
-  return { SCHEMA, PRODUCTS, empty, validate, validateStore, migrate, open, edit, add, reduce, undoRecord, deleteRecord, exportJSON, importJSON, toEngine };
+  return { SCHEMA, PRODUCTS, empty, validate, validateStore, migrate, open, edit, add, reduce, undoRecord, deleteRecord, exportJSON, importJSON, toEngine, stopLog };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = Positions;
 

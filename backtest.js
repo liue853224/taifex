@@ -79,14 +79,17 @@ const Backtest = (() => {
     const SR = cfg.scale || null;   // 加碼／減碼（v4.2，使用者定義的規則 B／B）：{ add: bool, reduce: bool, ADDBRK[], SUPLO[], dropPts, profitATR, bufATR }
     const trades = [], equity = [], stats = { canceled: 0, marginFail: 0, cancelLog: [] };
     const tradeCost = (i, px, lots) => lots * (cfg.commission + cfg.taxRate * raw(i, px) * mult);
+    // 成交帳本：每筆部位的進場／加碼／減碼／轉倉／出場與成本；交易淨損益＝全部已實現毛損益 − 全部成本（與資金變化一致）
+    const led = (type, i, lots, px, cost, gross = 0) => { pos.fills.push({ type, date: bars[i].d, lots, price: px == null ? null : r2(raw(i, px)), cost: Math.round(cost), gross: Math.round(gross) }); };
     const exit = (i, px, reason) => {
-      const pts = px - pos.entryPx, cost = tradeCost(i, px, pos.lots);
-      cash += pts * mult * pos.lots - cost; pos.cost += cost;
+      const pts = px - pos.entryPx, cost = tradeCost(i, px, pos.lots), g = pts * mult * pos.lots;
+      cash += g - cost; pos.cost += cost; pos.grossR = (pos.grossR || 0) + g; led("exit", i, pos.lots, px, cost, g);
+      const lotsAll = pos.lots + (pos.reducedLots || 0);
       trades.push({ strategy: pos.name, key: pos.key, signalDate: bars[pos.signalIdx].d, entryDate: bars[pos.entryIdx].d, entryPrice: r2(raw(pos.entryIdx, pos.entryPx)),
         exitDate: bars[i].d, exitPrice: r2(raw(i, px)), lots: pos.lots, rule: pos.rule || null, scoreAtEntry: SC[pos.signalIdx], atrAtEntry: r2(ctx.atr[pos.signalIdx]),
         stop0: pos.stop0 == null ? null : r2(raw(pos.signalIdx, pos.stop0)), target0: pos.target0 == null ? null : r2(raw(pos.signalIdx, pos.target0)), rrEst: pos.rrEst,
-        lots0: pos.lots0, added: !!pos.added, reduced: pos.reduced || 0, scaleRealized: Math.round(pos.realized || 0),
-        points: r2(pts), gross: Math.round(pts * mult * pos.lots), cost: Math.round(pos.cost), net: Math.round(pts * mult * pos.lots - pos.cost),
+        lots0: pos.lots0, lotsMax: pos.lotsMax || pos.lots0, added: !!pos.added, reduced: pos.reduced || 0, scaleRealized: Math.round(pos.realized || 0),
+        points: r2(pts), gross: Math.round(pos.grossR), cost: Math.round(pos.cost), net: Math.round(pos.grossR - pos.cost), lastLegNet: Math.round(g - cost), fills: pos.fills, lotsTraded: lotsAll,
         slippageCost: Math.round(cfg.slip * mult * pos.lots * (2 + 2 * pos.rolls)), holdDays: i - pos.entryIdx + 1, rolls: pos.rolls, reason });
       pos = null;
     };
@@ -95,7 +98,7 @@ const Backtest = (() => {
       // 1. 轉倉
       if (pos && i > pos.entryIdx && b.contract && bars[i - 1].contract && b.contract !== bars[i - 1].contract) {
         const c = pos.lots * (2 * cfg.commission + cfg.taxRate * mult * (raw(i - 1, C[i - 1]) + raw(i, b.o))) + 2 * cfg.slip * mult * pos.lots;
-        cash -= c; pos.cost += c; pos.rolls++;
+        cash -= c; pos.cost += c; pos.rolls++; led("roll", i, pos.lots, b.o, c);
       }
       // 2. 收盤型出場 → 今日開盤
       if (pos && pendExit) { exit(i, b.o - cfg.slip, pendExit); pendExit = null; }
@@ -104,7 +107,8 @@ const Backtest = (() => {
         const g = pendScale; pendScale = null;
         if (g.type === "reduce" && pos.lots >= 2) {
           const n = Math.floor(pos.lots / 2), px = b.o - cfg.slip, pts = px - pos.entryPx, cost = tradeCost(i, px, n);
-          cash += pts * mult * n - cost; pos.realized = (pos.realized || 0) + pts * mult * n - cost; pos.lots -= n; pos.reduced = (pos.reduced || 0) + 1;
+          cash += pts * mult * n - cost; pos.realized = (pos.realized || 0) + pts * mult * n - cost; pos.grossR = (pos.grossR || 0) + pts * mult * n; pos.cost += cost;
+          pos.lots -= n; pos.reduced = (pos.reduced || 0) + 1; pos.reducedLots = (pos.reducedLots || 0) + n; led("reduce", i, n, px, cost, pts * mult * n);
           stats.scaleLog = stats.scaleLog || []; stats.scaleLog.push({ date: b.d, type: "減碼", lots: n, price: r2(raw(i, px)), why: g.why });
         } else if (g.type === "add" && !pos.added) {
           const px = b.o + cfg.slip, A = ctx.atr[g.signalIdx] || 0;
@@ -119,7 +123,7 @@ const Backtest = (() => {
               while (add > 0 && lossAt(add) > cfg.maxLossNT) add--;
             }
             if (add >= 1) { const avg = (pos.entryPx * pos.lots + px * add) / (pos.lots + add), cst = tradeCost(i, px, add); cash -= cst; pos.cost += cst;
-              pos.entryPx = avg; pos.lots += add; pos.added = true; pos.stop = Math.max(pos.stop ?? -Infinity, Math.max(avg, isNum(sup) ? sup - (SR.bufATR ?? 0.5) * A : -Infinity));
+              pos.entryPx = avg; pos.lots += add; pos.added = true; pos.lotsMax = Math.max(pos.lotsMax || pos.lots0, pos.lots); led("add", i, add, px, cst); pos.stop = Math.max(pos.stop ?? -Infinity, Math.max(avg, isNum(sup) ? sup - (SR.bufATR ?? 0.5) * A : -Infinity));
               stats.scaleLog = stats.scaleLog || []; stats.scaleLog.push({ date: b.d, type: "加碼", lots: add, price: r2(raw(i, px)), stop: r2(raw(i, pos.stop)), why: g.why }); }
             else { stats.scaleLog = stats.scaleLog || []; stats.scaleLog.push({ date: b.d, type: "加碼取消", why: "單筆最大虧損不足以加碼" }); }
           }
@@ -143,7 +147,7 @@ const Backtest = (() => {
           if (isNum(margin) && margin > 0) lots = Math.min(lots, Math.floor(eqPrev / margin));
           if (lots < 1) { stats.marginFail++; stats.cancelLog.push({ date: b.d, strategy: g.name, reason: lossCap === 0 ? (perLot == null ? "沒有停損，無法依單筆最大虧損計算口數" : "單筆最大虧損不足以建立 1 口") : "保證金或單筆風險上限不足以建立 1 口" }); }
           else { const cst = tradeCost(i, px, lots); cash -= cst;
-            pos = { ...g, entryIdx: i, entryPx: px, lots, lots0: lots, cost: cst, rolls: 0, stop0: g.stop, target0: g.target }; }
+            pos = { ...g, entryIdx: i, entryPx: px, lots, lots0: lots, cost: cst, rolls: 0, stop0: g.stop, target0: g.target, grossR: 0, fills: [] }; led("entry", i, lots, px, cst); }
         }
       }
       // 4. 盤中出場
@@ -208,11 +212,16 @@ const Backtest = (() => {
       peak = Math.max(peak, eq);
       equity.push({ d: b.d, eq: Math.round(eq), dd: Math.round(peak - eq), ddPct: r2((peak - eq) / peak * 100), inPos: !!pos, close: C[i], raw: r2(raw(i, C[i])) });
     }
-    const openPosition = pos ? { signalDate: bars[pos.signalIdx].d, entryDate: bars[pos.entryIdx].d, entryPrice: r2(raw(pos.entryIdx, pos.entryPx)), entryPxAdj: pos.entryPx, entryIdx: pos.entryIdx,
+    const unreal = pos ? (C[i1] - pos.entryPx) * mult * pos.lots : 0;
+    const openPosition = pos ? { unrealizedGross: Math.round(unreal), realizedGross: Math.round(pos.grossR || 0), costsPaid: Math.round(pos.cost), netSoFar: Math.round((pos.grossR || 0) + unreal - pos.cost), lots: pos.lots, fills: pos.fills, signalDate: bars[pos.signalIdx].d, entryDate: bars[pos.entryIdx].d, entryPrice: r2(raw(pos.entryIdx, pos.entryPx)), entryPxAdj: pos.entryPx, entryIdx: pos.entryIdx,
       stop: pos.stop == null ? null : r2(raw(i1, pos.stop)), stopAdj: pos.stop, stop0: pos.stop0 == null ? null : r2(raw(pos.entryIdx, pos.stop0)), atrAtSignal: r2(ctx.atr[pos.signalIdx]), trailed: !!pos.trailed,
       rule: pos.rule || null, entryScore: pos.rule === "cross" ? pos.entryScore : null, reached: pos.rule === "cross" ? !!pos.reached : null } : null;
     const pending = pendExit ? { type: "exit", reason: pendExit, signalDate: bars[i1].d } : pendEntry ? { type: "entry", rule: pendEntry.rule || null, signalDate: bars[pendEntry.signalIdx].d, score: SC[pendEntry.signalIdx] } : null;
-    return { openPosition, pending, cfg: { ...cfg, COV: undefined, OK: undefined, RAW: undefined, KEY: undefined, GATE: undefined, mult, marginPerLot: margin }, trades, equity, stats, metrics: metrics(cfg.capital, trades, equity, stats), monthly: monthly(cfg.capital, equity), warnings: warn };
+    // 帳務核對：已平倉交易淨損益加總 ＋ 未平倉部位（已實現－已付成本＋未實現）＝ 期末資金 − 期初資金
+    const endEq = equity.length ? equity[equity.length - 1].eq : cfg.capital, tradeSum = trades.reduce((a, t) => a + t.net, 0), openNet = openPosition ? openPosition.netSoFar : 0;
+    const ledger = { tradeNetSum: Math.round(tradeSum), openNet, equityChange: Math.round(endEq - cfg.capital), diff: Math.round(endEq - cfg.capital - tradeSum - openNet) };
+    if (Math.abs(ledger.diff) > Math.max(2, trades.length)) warn.push(`帳務核對差額 ${ledger.diff} 元（交易淨損益加總與資金變化不一致）`);
+    return { openPosition, pending, ledger, cfg: { ...cfg, COV: undefined, OK: undefined, RAW: undefined, KEY: undefined, GATE: undefined, mult, marginPerLot: margin }, trades, equity, stats, metrics: metrics(cfg.capital, trades, equity, stats), monthly: monthly(cfg.capital, equity), warnings: warn };
   }
 
   /** 加碼／減碼用的序列：ADDBRK[i]＝收盤突破「前一日」最近有效壓力區的上緣；SUPLO[i]＝當日最近有效支撐區下緣（加碼後停損用）。

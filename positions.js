@@ -20,6 +20,7 @@ const Positions = (() => {
     const st = p.stop || {};
     for (const k of ["initial", "current"]) if (st[k] != null && (!isNum(st[k]) || st[k] <= 0)) e.push(`停損（${k === "initial" ? "初始" : "目前"}）必須是正數或空白`);
     if (st.currentSince != null && isNaN(Date.parse(st.currentSince))) e.push("停損生效時間格式錯誤");
+    if (st.log != null && (!Array.isArray(st.log) || st.log.some(x => !x || !isNum(x.price) || x.price <= 0 || isNaN(Date.parse(x.since)) || (x.until != null && isNaN(Date.parse(x.until)))))) e.push("停損異動紀錄格式錯誤");
     if (st.method === "atr" && (!isNum(st.atr) || st.atr <= 0 || !isNum(st.atrMult) || st.atrMult <= 0)) e.push("ATR 停損需要保存當時採用的 ATR 與倍數");
     if (p.entryRule != null && !["score", "cross", "manual"].includes(p.entryRule)) e.push("進場依據必須是評分達標、評分負轉正或自行判斷");
     if (p.entryRule === "cross" && p.entryScore != null && !isNum(p.entryScore)) e.push("負轉正的進場評分必須是數字");
@@ -43,6 +44,22 @@ const Positions = (() => {
     }
     return { store: st, migrated: true };
   }
+  /** 停損異動紀錄（v4.3）：[{ price, since, until, reason, at }]，until＝null 表示目前生效。
+   *  舊資料沒有紀錄時，用 current＋currentSince 組成一筆（legacy），不改寫已保存的資料。 */
+  function stopLog(p) {
+    const st = p && p.stop || {};
+    if (Array.isArray(st.log) && st.log.length) return st.log;
+    return isNum(st.current) && st.currentSince ? [{ price: st.current, since: st.currentSince, until: null, reason: "舊資料（只有目前停損與生效時間）", legacy: true }] : [];
+  }
+  /** 停損改變時：結束目前生效的紀錄、加入新紀錄（最多保留 200 筆） */
+  function logStop(stop, oldLog, now, reason) {
+    const log = (oldLog || []).map(x => ({ ...x })).filter(x => !x.legacy || isNum(x.price));
+    const cur = log.length ? log[log.length - 1] : null, since = stop.currentSince || now;
+    if (cur && cur.until == null && (cur.price !== stop.current || cur.since !== since)) cur.until = since;
+    if (isNum(stop.current) && (!cur || cur.until != null)) log.push({ price: stop.current, since, until: null, reason: reason || "修改停損", at: now });
+    for (const x of log) delete x.legacy;
+    return log.slice(-200);
+  }
   const touch = (st, now) => { st.updatedAt = now || new Date().toISOString(); return st; };
   const clone = o => JSON.parse(JSON.stringify(o));
 
@@ -56,6 +73,7 @@ const Positions = (() => {
       fills: [{ type: "open", time: p.openedAt, lots: p.lots, price: p.avg }], updatedAt: now, paramsVersion: meta.paramsVersion || null, strategyVersion: meta.strategyVersion || null };
     // 停損生效時間（v4.2）：開倉時設定的停損從成交時間起生效
     pos.stop.currentSince = isNum(pos.stop.current) ? (p.stop && p.stop.currentSince) || p.openedAt : null;
+    pos.stop.log = isNum(pos.stop.current) ? [{ price: pos.stop.current, since: pos.stop.currentSince, until: null, reason: "建立持倉", at: now }] : [];
     const err = validate(pos); if (err.length) return { error: err };
     if (meta.single !== false && st.positions.length) return { error: ["目前已有一筆持倉；同時保存多筆持倉的規則還沒確定，請先平倉或修改現有持倉"] };
     st.positions.push(pos); return { store: touch(st, now), position: pos };
@@ -69,6 +87,10 @@ const Positions = (() => {
     if (changes.stop && changes.stop.currentSince) p.stop.currentSince = changes.stop.currentSince;   // 使用者指定生效時間
     else if (changes.stop && "current" in changes.stop && changes.stop.current !== oldCur) p.stop.currentSince = isNum(p.stop.current) ? now : null;
     if (!isNum(p.stop.current)) p.stop.currentSince = null;
+    // 停損價格或生效時間有變動 → 寫入異動紀錄（舊資料第一次修改時，把原本的停損補成一筆紀錄）
+    const old = st.positions[k], oldLog = stopLog(old);
+    if ((old.stop || {}).current !== p.stop.current || (old.stop || {}).currentSince !== p.stop.currentSince) p.stop.log = logStop(p.stop, oldLog, now, meta.stopReason);
+    else if (!Array.isArray(p.stop.log)) p.stop.log = oldLog.map(x => { const y = { ...x }; delete y.legacy; return y; });
     delete p.needsReview;
     const err = validate(p); if (err.length) return { error: err };
     st.positions[k] = p; return { store: touch(st, now), position: p };
@@ -139,8 +161,8 @@ const Positions = (() => {
   function toEngine(p) {
     if (!p) return null;
     return { side: p.side, avg: p.avg, lots: p.lots, date: p.openedAtKnown === false ? null : String(p.openedAt).slice(0, 10), atr: p.stop && p.stop.atr, contract: p.contract,
-      stopInitial: p.stop && p.stop.initial, stopCurrent: p.stop && p.stop.current, stopSince: p.stop && p.stop.currentSince || null, product: p.product, entryRule: p.entryRule || null, entryScore: isNum(p.entryScore) ? p.entryScore : null };
+      stopInitial: p.stop && p.stop.initial, stopCurrent: p.stop && p.stop.current, stopSince: p.stop && p.stop.currentSince || null, stopLog: stopLog(p), product: p.product, entryRule: p.entryRule || null, entryScore: isNum(p.entryScore) ? p.entryScore : null };
   }
-  return { SCHEMA, PRODUCTS, empty, validate, validateStore, migrate, open, edit, add, reduce, undoRecord, deleteRecord, exportJSON, importJSON, toEngine };
+  return { SCHEMA, PRODUCTS, empty, validate, validateStore, migrate, open, edit, add, reduce, undoRecord, deleteRecord, exportJSON, importJSON, toEngine, stopLog };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = Positions;

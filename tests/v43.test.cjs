@@ -1,0 +1,70 @@
+// v4.3 P0-2：停損異動紀錄、逐段檢查、四種觸及狀態、夜盤／合約／舊資料相容
+const test = require("node:test"), assert = require("node:assert/strict");
+const E = require("../engine.js"), PS = require("../positions.js");
+const { walk2 } = require("./phase2.test.cjs");
+const S0 = () => { const s = E.clone(E.DEFAULTS); s.volume.source = "futures"; s.scoreStrategy.useLive = false; return s; };
+const AT = (bars, s, extra = {}) => E.analyze({ bars, settings: s, ohlc: true, historyComplete: true, now: Date.parse(bars.at(-1).d + "T20:00:00+08:00"), ...extra });
+const BARS = walk2(700, 21), T = (d, hm) => `${d}T${hm}:00+08:00`;
+const base = () => BARS.slice(0, 600).map(x => ({ ...x }));
+
+test("停損紀錄：舊停損生效期間被觸及 → 已確認觸及（即使之後放寬）", () => {
+  const b = base(), P = b.at(-1).c, lo = Math.min(...b.slice(588).map(x => x.l));
+  const s1 = lo - 100, s2 = lo - 3000; b[593].l = s1 - 50;   // 第一段停損期間跌破 s1
+  const log = [{ price: s1, since: T(b[590].d, "10:00"), until: T(b[596].d, "10:00") }, { price: s2, since: T(b[596].d, "10:00"), until: null }];
+  const R = AT(b, S0(), { position: { side: "long", avg: P, lots: 1, date: b[590].d, stopCurrent: s2, stopSince: log[1].since, stopLog: log } });
+  assert.equal(R.scoreStrategy.stopStatus.status, "hit"); assert.equal(R.scoreStrategy.stopStatus.label, "已確認觸及");
+  assert.ok(R.advice.conditions.some(c => c.key === "stopHit" && /曾越過停損/.test(c.why)));
+  // 只看目前停損（舊版行為）就不會發現
+  const R0 = AT(b, S0(), { position: { side: "long", avg: P, lots: 1, date: b[590].d, stopCurrent: s2, stopSince: log[1].since } });
+  assert.notEqual(R0.scoreStrategy.stopStatus.status, "hit");
+});
+
+test("停損在 K 棒期間變更、且該 K 越過 → 可能觸及（不推測先後）", () => {
+  const b = base(), P = b.at(-1).c, lo = Math.min(...b.slice(588).map(x => x.l));
+  const s1 = lo - 3000, s2 = lo - 100; b[594].l = s2 - 50;   // 第 594 根期間把停損收緊到 s2，同一根低點越過 s2
+  const log = [{ price: s1, since: T(b[590].d, "10:00"), until: T(b[594].d, "10:00") }, { price: s2, since: T(b[594].d, "10:00"), until: null }];
+  const R = AT(b, S0(), { position: { side: "long", avg: P, lots: 1, date: b[590].d, stopCurrent: s2, stopSince: log[1].since, stopLog: log } });
+  assert.equal(R.scoreStrategy.stopStatus.status, "possible");
+  assert.ok(R.advice.conditions.some(c => c.key === "stopUnknown" && /無法判斷/.test(c.why)));
+  assert.ok(!R.advice.conditions.some(c => c.key === "stopHit"));
+});
+
+test("沒碰到停損 → 尚未觸及；日盤 K 時夜盤不在資料內 → 資料不足", () => {
+  const b = base(), P = b.at(-1).c, lo = Math.min(...b.slice(585).map(x => x.l)), sp = lo - 500;
+  const pos = { side: "long", avg: P, lots: 1, date: b[590].d, stopCurrent: sp, stopSince: T(b[590].d, "10:00") };
+  const R = AT(b, S0(), { position: pos });
+  assert.equal(R.scoreStrategy.stopStatus.status, "notHit"); assert.equal(R.scoreStrategy.stopStatus.label, "尚未觸及");
+  const s = S0(); s.kline = "day"; const R2 = AT(b, s, { position: pos });
+  assert.equal(R2.scoreStrategy.stopStatus.status, "insufficient"); assert.match(R2.scoreStrategy.stopStatus.notes.join(), /夜盤/);
+});
+
+test("合約不同的日子不比較；沒有生效時間 → 資料不足", () => {
+  const b = base(), P = b.at(-1).c, lo = Math.min(...b.slice(585).map(x => x.l)), sp = lo - 100;
+  b.forEach(x => { x.contract = "202612"; }); b[593].contract = "202611"; b[593].l = sp - 500;
+  const R = AT(b, S0(), { position: { side: "long", avg: P, lots: 1, date: b[590].d, contract: "202612", stopCurrent: sp, stopSince: T(b[590].d, "10:00") } });
+  assert.equal(R.scoreStrategy.stopStatus.status, "insufficient"); assert.match(R.scoreStrategy.stopStatus.notes.join(), /202611/);
+  const R2 = AT(base(), S0(), { position: { side: "long", avg: P, lots: 1, date: b[590].d, stopCurrent: sp } });
+  assert.equal(R2.scoreStrategy.stopStatus.status, "insufficient");
+  assert.ok(R2.advice.conditions.some(c => c.key === "stopHistUnknown"));
+});
+
+test("停損觸發不改動持倉；持倉停損異動紀錄與舊資料相容", () => {
+  const b = base(), P = b.at(-1).c; b[595].l = P - 5000;
+  const pos = { side: "long", avg: P, lots: 2, date: b[590].d, stopCurrent: P - 3000, stopSince: T(b[590].d, "10:00") }, before = JSON.stringify(pos);
+  const R = AT(b, S0(), { position: pos }); assert.equal(R.scoreStrategy.stopStatus.status, "hit"); assert.equal(JSON.stringify(pos), before);
+  assert.match(R.scoreStrategy.stopStatus.note, /不代表已成交/);
+  // 新增持倉 → 一筆紀錄；修改停損 → 前一筆結束、新增一筆
+  let r = PS.open(PS.empty(), { product: "TMF", side: "long", lots: 1, avg: 20000, openedAt: "2026-12-01T09:00:00+08:00", stop: { method: "manual", initial: 19800 } }, { now: "2026-12-01T09:01:00+08:00" });
+  assert.equal(r.position.stop.log.length, 1); assert.equal(r.position.stop.log[0].until, null);
+  r = PS.edit(r.store, r.position.id, { stop: { current: 19900, currentSince: "2026-12-02T21:30:00+08:00" } }, { now: "2026-12-02T21:31:00+08:00" });
+  const lg = r.position.stop.log; assert.equal(lg.length, 2); assert.equal(lg[0].until, "2026-12-02T21:30:00+08:00"); assert.equal(lg[1].price, 19900); assert.equal(lg[1].until, null);
+  assert.deepEqual(PS.toEngine(r.position).stopLog.map(x => x.price), [19800, 19900]);
+  // 只改口數不動停損 → 紀錄不變
+  const r2 = PS.edit(r.store, r.position.id, { lots: 2 }, { now: "2026-12-03T09:00:00+08:00" }); assert.equal(r2.position.stop.log.length, 2);
+  // 舊資料（沒有 log）：讀取時組成一筆，不寫回；第一次修改時補上原本那段
+  const old = JSON.parse(JSON.stringify(r.store)); delete old.positions[0].stop.log; old.positions[0].stop.current = 19850; old.positions[0].stop.currentSince = "2026-12-01T09:00:00+08:00";
+  assert.equal(PS.validateStore(old).length, 0);
+  assert.equal(PS.toEngine(old.positions[0]).stopLog.length, 1); assert.equal(old.positions[0].stop.log, undefined);
+  const r3 = PS.edit(old, old.positions[0].id, { stop: { current: 19950 } }, { now: "2026-12-04T10:00:00+08:00" });
+  assert.deepEqual(r3.position.stop.log.map(x => [x.price, x.until]), [[19850, "2026-12-04T10:00:00+08:00"], [19950, null]]);
+});
