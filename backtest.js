@@ -100,6 +100,20 @@ const Backtest = (() => {
    *  - 成交價（含跳空）必須高於加碼後停損
    *  - 加碼後「整筆部位」在停損出場的預估損失（含成本）≤ 單筆最大虧損、≤ 權益 × 風險 %
    *  - 加碼後總口數的保證金 ≤ 權益 */
+  /** v4.3.1 持倉的兩種風險（多單；空單鏡像）：
+   *  - 成本風險 costRiskNT：在停損出場時，相對整體持倉成本的淨損益（含進出手續費、期交稅、出場滑價；負數＝虧損）
+   *  - 權益回吐 giveBackNT：從目前市價到停損，帳戶權益可能回吐的金額（含出場成本；市價已低於停損時＝出場成本）
+   *  另回傳保證金需求。只計算、不阻擋；是否阻擋由呼叫端依使用者設定的上限決定。 */
+  function positionRisk(o) {
+    if (!isNum(o.avg) || !Number.isInteger(o.lots) || o.lots < 1 || !isNum(o.stop)) return null;
+    const side = o.side === -1 ? -1 : 1, mult = o.mult || 10, L = o.lots, tr = o.taxRate || 0;
+    const exitCost = L * ((o.commission || 0) + (o.slip || 0) * mult + tr * mult * Math.abs(o.stop)), entryCost = L * ((o.commission || 0) + tr * mult * Math.abs(o.avg));
+    const costRisk = (o.stop - o.avg) * side * mult * L - entryCost - exitCost;
+    const mark = isNum(o.mark) ? o.mark : null, giveBack = mark == null ? null : Math.max(0, (mark - o.stop) * side * mult * L) + exitCost;
+    const out = { lots: L, costRiskNT: costRisk, giveBackNT: giveBack, marginNeedNT: isNum(o.marginPerLot) && o.marginPerLot > 0 ? L * o.marginPerLot : null };
+    if (giveBack != null && isNum(o.equity) && o.equity > 0) out.giveBackPct = 100 * giveBack / o.equity;
+    return out;
+  }
   function addOnCheck(o) {
     const fails = [], notes = [], mult = o.mult || 10, total = (o.lots || 0) + (o.addLots || 0);
     if (!Number.isInteger(o.addLots) || o.addLots < 1) fails.push("加碼口數必須是 1 以上的整數");
@@ -119,7 +133,10 @@ const Backtest = (() => {
       if (isNum(o.equity) && o.equity > 0 && isNum(o.riskPct) && o.riskPct > 0 && risk > o.equity * o.riskPct / 100) fails.push(`加碼後整筆停損損失約 ${Math.round(risk)} 元，超過權益的 ${o.riskPct}%`);
     }
     if (isNum(o.marginPerLot) && o.marginPerLot > 0 && isNum(o.equity) && total * o.marginPerLot > o.equity) fails.push(`加碼後 ${total} 口保證金 ${total * o.marginPerLot} 元超過權益 ${Math.round(o.equity)} 元`);
-    return { ok: fails.length === 0, fails, notes, totalLots: total, newAvg: r2(avg), stop, riskNT: risk == null ? null : Math.round(risk) };
+    // v4.3.1：加碼後重新計算成本風險、權益回吐與保證金；權益回吐只有在使用者設定上限（giveBackMaxNT）時才阻擋
+    const pr = stop == null ? null : positionRisk({ side: 1, lots: total, avg, stop, mark: isNum(o.mark) ? o.mark : o.px, mult, slip: o.slip, commission: o.commission, taxRate: o.taxRate, equity: o.equity, marginPerLot: o.marginPerLot });
+    if (pr && isNum(o.giveBackMaxNT) && o.giveBackMaxNT > 0 && pr.giveBackNT > o.giveBackMaxNT) fails.push(`加碼後權益回吐約 ${Math.round(pr.giveBackNT)} 元，超過你設定的上限 ${o.giveBackMaxNT} 元`);
+    return { ok: fails.length === 0, fails, notes, totalLots: total, newAvg: avg, stop, riskNT: risk, costRiskNT: pr ? pr.costRiskNT : null, giveBackNT: pr ? pr.giveBackNT : null, giveBackPct: pr ? pr.giveBackPct ?? null : null, marginNeedNT: pr ? pr.marginNeedNT : null };
   }
   /** 淨風報比是否過正式門檻；順勢模式（沒有目標）改看停損距離 ≤ maxStopATR */
   const rrGate = (pc, min, maxStopATR = 3) => !!pc && pc.ok && (pc.targetSource === "trend" ? isNum(pc.stopATR) && pc.stopATR <= maxStopATR : isNum(pc.rrNet) && pc.rrNet >= min);
@@ -192,12 +209,12 @@ const Backtest = (() => {
           const px = b.o + cfg.slip, A = ctx.atr[g.signalIdx] || 0, add = pos.lots0 || cfg.lots, sup = SR.SUPLO ? SR.SUPLO[g.signalIdx] : null;
           const avg0 = (pos.entryPx * pos.lots + px * add) / (pos.lots + add), eqNow = cash + (b.o - pos.entryPx) * mult * pos.lots;
           const chk = addOnCheck({ lots: pos.lots, avg: pos.entryPx, stop: pos.stop, addLots: add, px, newStop: Math.max(avg0, isNum(sup) ? sup - (SR.bufATR ?? 0.5) * A : -Infinity), mult,
-            slip: cfg.slip, commission: cfg.commission, taxRate: cfg.taxRate, maxLossNT: cfg.maxLossNT, equity: eqNow, riskPct: cfg.riskPct, marginPerLot: margin });
+            slip: cfg.slip, commission: cfg.commission, taxRate: cfg.taxRate, maxLossNT: cfg.maxLossNT, equity: eqNow, riskPct: cfg.riskPct, marginPerLot: margin, mark: b.o, giveBackMaxNT: cfg.giveBackMaxNT });
           stats.scaleLog = stats.scaleLog || [];
           if (!chk.ok) stats.scaleLog.push({ date: b.d, type: "加碼取消", why: chk.fails.join("；") });
           else { const af = fees(i, px, add), cst = af.commission + af.tax; cash -= cst; pos.cost += cst;
             pos.entryPx = avg0; pos.lots += add; pos.added = true; pos.lotsMax = Math.max(pos.lotsMax || pos.lots0, pos.lots); led("add", i, add, px, cst, 0, { base: b.o, slipNT: slipOf(add), ...af }); pos.stop = Math.max(pos.stop ?? -Infinity, chk.stop);
-            stats.scaleLog.push({ date: b.d, type: "加碼", lots: add, price: r2(raw(i, px)), stop: r2(raw(i, pos.stop)), riskNT: chk.riskNT, why: g.why }); }
+            stats.scaleLog.push({ date: b.d, type: "加碼", lots: add, price: r2(raw(i, px)), stop: r2(raw(i, pos.stop)), riskNT: chk.riskNT, costRiskNT: chk.costRiskNT, giveBackNT: chk.giveBackNT, marginNeedNT: chk.marginNeedNT, why: g.why }); }
         }
       }
       // 3. 進場 → 今日開盤
@@ -442,6 +459,6 @@ const Backtest = (() => {
     });
   }
   const affectsScore = path => path.split("+").some(p => /^(weights|volume|macd|boll|pivot|deduction|pctDays|enabled)/.test(p));
-  return { DEFAULTS, MULT, scaleSeries, entryEligibility, perLotRisk, lotsByLoss, TICK, roundPx, netRR, planCore, rrGate, addOnCheck, crossTrigger, trailStop, series, simulate, metrics, monthly, scorePerformance, grid, split, objective, wfWindows, setPath, walkForward, SENS_PARAMS, robustness, affectsScore, MAX_COMBOS };
+  return { DEFAULTS, MULT, scaleSeries, entryEligibility, perLotRisk, lotsByLoss, TICK, roundPx, netRR, planCore, rrGate, addOnCheck, positionRisk, crossTrigger, trailStop, series, simulate, metrics, monthly, scorePerformance, grid, split, objective, wfWindows, setPath, walkForward, SENS_PARAMS, robustness, affectsScore, MAX_COMBOS };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = Backtest;

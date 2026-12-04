@@ -1172,6 +1172,9 @@ const Engine = (() => {
         rollWarning: rolled ? `進場時合約 ${bars[eIdx].contract} 與目前近月 ${bars[tc].contract} 不同：若已轉倉，請更新持倉的合約與均價` : (posIn.contract && bars[tc].contract && posIn.contract !== bars[tc].contract ? `持倉合約 ${posIn.contract} 不是目前近月 ${bars[tc].contract}` : null) };
     }
     sig.actualStop = pstop;
+    // v4.3.1：實際持倉的成本風險與權益回吐（以已保存停損、目前價格計算；只顯示，不設新的阻擋門檻）
+    { const pp = posIn || posShort, sp = pp ? (posIn ? pstop && pstop.current : isNum(posShort.stopCurrent) ? posShort.stopCurrent : posShort.stopInitial) : null, CS0 = s.costs || DEFAULTS.costs;
+      sig.positionRisk = pp && isNum(sp) && BTm ? BTm.positionRisk({ side: posIn ? 1 : -1, lots: pp.lots, avg: pp.avg, stop: sp, mark: P, mult: mult0, slip: CS0.slipPts, commission: CS0.commission, taxRate: CS0.taxRate }) : null; }
     const unreliable = stale || dataState === "unknown";
     const lastValid = `最後有效評價：收盤評分 ${scClose}（${bars[tc].d}）`;
     if (posShort) {
