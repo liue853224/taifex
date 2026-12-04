@@ -200,7 +200,7 @@ const Eval4 = (() => {
     if (!Z || !Z.available) return { ...base, S: null, S2: null, R: null, zonesMissing: true };
     const ok = z => z.strength >= 35 || z.effectiveTests >= 1, all = [...Z.supports, ...Z.resistances, ...(Z.current ? [Z.current] : [])].filter(ok);
     const sup = all.filter(z => z.lo < P).sort((a, b) => b.lo - a.lo), res = all.filter(z => z.lo > P).sort((a, b) => a.lo - b.lo);
-    const mk = z => z ? { p: z.lo, hi: z.hi, d: z.lastTest, strength: z.strength, zone: true } : null;
+    const mk = z => z ? { p: z.lo, hi: z.hi, d: z.lastTest, strength: z.strength, tests: z.effectiveTests ?? null, zone: true } : null;
     return { ...base, S: mk(sup[0]), S2: mk(sup[1]), R: mk(res[0]) };
   }
   /** 交易型態：突破（近 5 日收盤突破有效壓力）、回測（近 3 日觸及支撐區後收在支撐上）、反轉（評分由負分區回升或結構轉強）。 */
@@ -213,6 +213,34 @@ const Eval4 = (() => {
     if (F && F.structure && F.structure.available && F.structure.score === 0.5 && /突破/.test(F.structure.reason)) return { type: "反轉", why: "高低點結構初步轉強" };
     return { type: "無明確型態", why: "未出現突破、回測或反轉" };
   }
+  /** v4.3 候選品質模型研究：樣本內／樣本外、消融（拿掉一項）、敏感度（各權重 ±10）。
+   *  標的：訊號日之後 h 日的收盤報酬（以訊號日 ATR 標準化）。只看第 i 根以前資料算分，未來報酬只用來評估。
+   *  回傳的是「分數高低與後續報酬的關係」，不是勝率，也不證明可獲利。 */
+  function qualityStudy(ctx, TS, s, o = {}) {
+    const h = o.horizon || 10, from = Math.max(o.from ?? 0, 60), to = Math.min(o.to ?? ctx.last, ctx.last - h), rows = [];
+    for (let i = from; i <= to; i++) {
+      if (!isNum(TS[i]) || !isNum(ctx.atr[i]) || !(ctx.atr[i] > 0)) continue;
+      const q = quality(ctx, i, TS, 1, s), c = q.candidate; if (!c) continue;
+      const fwd = (ctx.C[i + h] - ctx.C[i]) / ctx.atr[i]; if (!isNum(fwd)) continue;
+      rows.push({ i, d: ctx.bars[i].d, fwd, cur: q.score, parts: Object.fromEntries(c.parts.map(x => [x.key, x.score])), ts: TS[i] });
+    }
+    const keys = Object.keys(CAND_W), score = (r, W) => { let n = 0, a = 0; for (const k of keys) { a += W[k]; if (isNum(r.parts[k])) n += r.parts[k] * W[k]; } return a ? 100 * n / a : null; };
+    const rank = v => { const ix = v.map((x, k) => [x, k]).sort((a, b) => a[0] - b[0]), r = Array(v.length); let k = 0;
+      while (k < ix.length) { let j = k; while (j + 1 < ix.length && ix[j + 1][0] === ix[k][0]) j++; for (let m = k; m <= j; m++) r[ix[m][1]] = (k + j) / 2; k = j + 1; } return r; };
+    const spearman = (x, y) => { if (x.length < 10) return null; const rx = rank(x), ry = rank(y), n = x.length, mx = (n - 1) / 2;
+      let sxy = 0, sxx = 0, syy = 0; for (let k = 0; k < n; k++) { sxy += (rx[k] - mx) * (ry[k] - mx); sxx += (rx[k] - mx) ** 2; syy += (ry[k] - mx) ** 2; } return sxx && syy ? r2(sxy / Math.sqrt(sxx * syy)) : null; };
+    const evalW = (rs, f) => { const v = rs.map(r => ({ s: f(r), y: r.fwd })).filter(x => isNum(x.s)); if (v.length < 15) return { n: v.length, ic: null };
+      const srt = [...v].sort((a, b) => a.s - b.s), k3 = Math.floor(v.length / 3), avg = a => r2(a.reduce((t, x) => t + x.y, 0) / a.length);
+      return { n: v.length, ic: spearman(v.map(x => x.s), v.map(x => x.y)), top: avg(srt.slice(-k3)), bottom: avg(srt.slice(0, k3)), spread: r2(avg(srt.slice(-k3)) - avg(srt.slice(0, k3))) }; };
+    const cut = Math.floor(rows.length * (o.split ?? 0.6)), IS = rows.slice(0, cut), OOS = rows.slice(cut);
+    const both = f => ({ inSample: evalW(IS, f), outOfSample: evalW(OOS, f) });
+    const ablation = keys.map(k => ({ drop: k, ...both(r => score(r, { ...CAND_W, [k]: 0 })) }));
+    const sens = []; for (const k of keys) for (const dlt of [-10, 10]) { const W = { ...CAND_W, [k]: Math.max(0, CAND_W[k] + dlt) }; sens.push({ key: k, delta: dlt, ...both(r => score(r, W)) }); }
+    return { horizon: h, rows: rows.length, splitDate: OOS[0] ? OOS[0].d : null, weights: CAND_W, current: both(r => r.cur), candidate: both(r => score(r, CAND_W)), ablation, sensitivity: sens,
+      note: "IC＝分數與後續 " + h + " 日報酬（ATR 單位）的等級相關；top／bottom＝分數前／後三分之一的平均後續報酬。樣本重疊（相鄰日的後續報酬互相重疊），統計顯著性偏高估。不代表勝率或獲利。" };
+  }
+  /** v4.3 候選進場品質權重（研究用） */
+  const CAND_W = { rrNet: 35, heat: 20, supValid: 30, mom: 15 };
   /** 缺少就不能產生正式買進的品質項目（即時與回測共用 decideFlat） */
   const BLOCKING_MISSING = ["有效停損位置"];
   /** 進場品質（0～100）。side：1 做多、-1 做空（對稱）。缺停損或目標時標示無法完整評估，不補假分數。 */
@@ -270,11 +298,19 @@ const Eval4 = (() => {
     if (isNum(L.ch5)) { const v = L.ch5 * side, agree = isNum(L.ch3) && Math.sign(L.ch3) === Math.sign(L.ch5); sM = v >= 15 && agree ? 1 : v >= 5 ? 0.75 : v > -5 ? 0.5 : v > -15 ? 0.25 : 0; dM = `5 日 ${L.ch5 > 0 ? "+" : ""}${L.ch5}、3 日 ${L.ch3 > 0 ? "+" : ""}${L.ch3}（${L.stage}）`; }
     comps.push({ key: "mom", name: "評分動能", w: c.wMom, score: sM, detail: dM });
     let num = 0, den = 0, all = 0; for (const x of comps) { all += x.w; if (isNum(x.score)) { num += x.score * x.w; den += x.w; } }
+    // v4.3 候選品質模型（研究用，不影響決策）：淨風報比 35、乖離過熱 20、支撐「有效性」30、評分動能 15。
+    // 支撐只看有效性（強度、有效測試次數），不再看距離 → 避免「支撐近」同時讓風報比與支撐分數加分
+    const cand = (() => {
+      const W = CAND_W, sV = !near ? null : near.zone ? (near.strength >= 60 ? 1 : near.strength >= 35 ? 0.7 : (near.tests || 0) >= 1 ? 0.4 : 0.2) + Math.min(0.2, 0.1 * Math.max(0, (near.tests || 0) - 1)) : 0.5;
+      const parts = [{ key: "rrNet", w: W.rrNet, score: sRR }, { key: "heat", w: W.heat, score: sH }, { key: "supValid", w: W.supValid, score: sV == null ? null : Math.min(1, sV) }, { key: "mom", w: W.mom, score: sM }];
+      let n = 0, a = 0; for (const x of parts) { a += x.w; if (isNum(x.score)) n += x.score * x.w; }
+      return { score: a ? r1(100 * n / a) : null, parts, research: true, note: "候選模型：只供研究比較，未通過樣本外、消融與敏感度檢查前不作為預設" };
+    })();
     // v4.1：缺少的項目以 0 計（不重新正規化），避免缺資料反而變高分；另外列出覆蓋率與缺少項目
     const score = den ? r1(100 * num / all) : null, complete = missing.length === 0;
     const grade = score == null ? "無法評估" : !complete ? "無法完整評估" : score >= c.good ? "品質較佳" : score >= c.buy ? "符合觀察條件" : score >= c.wait ? "等待確認" : "品質較差";
     return { levelSource: cfgOf(s).levelSource, side, score, normalizedScore: den ? r1(100 * num / den) : null, coverage: all ? r1(den / all * 100) : 0, grade, complete, missing, comps, type: tt.type, typeWhy: tt.why, flags,
-      blocking: BLOCKING_MISSING.filter(m => missing.includes(m)), experimental: true, calibrated: false,
+      blocking: BLOCKING_MISSING.filter(m => missing.includes(m)), experimental: true, calibrated: false, candidate: cand,
       overlap: "風報比與支撐位置都會因為支撐較近而加分（停損近 → 風報比高、支撐距離短），同一條件被重複獎勵；本版只揭露、未調整權重",
       price: r2(P), stop: r2(stop), target: r2(target), rr, rrNet, rrMethod, stopSource: near ? "level" : null, targetSource: rrMethod === "target" ? "level" : rrMethod === "trail" ? "trend" : null, riskPts: r2(risk), stopATR: risk == null ? null : r2(risk / A), atr: r2(A),
       support: near ? { price: r2(near.p), date: near.d } : null, resistance: far ? { price: r2(far.p), date: far.d } : null, bias20Pct: r1(bp),
@@ -401,7 +437,7 @@ const Eval4 = (() => {
     return { ...T, REG, Q, D, GATE, GSTOP, GTGT };
   }
 
-  return { BLOCKING_MISSING, DEFAULTS, LIMITS, cfgOf, validate, macdCand, weeklyCompleted, trendAt, trendSeries, lifecycle, regimeRaw, regimeSeries, levelsFor, tradeType, quality,
+  return { BLOCKING_MISSING, DEFAULTS, LIMITS, cfgOf, validate, macdCand, weeklyCompleted, trendAt, trendSeries, lifecycle, regimeRaw, regimeSeries, levelsFor, tradeType, quality, qualityStudy, CAND_W,
     reliability, marketRisk, decideFlat, decideHold, reentry, volumePatterns, series4, REGIME_DIR };
 })();
 if (typeof module !== "undefined") module.exports = Eval4;

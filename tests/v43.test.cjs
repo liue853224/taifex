@@ -104,3 +104,16 @@ test("即時計畫：新倉停損、目標取整，淨風報比 ≤ 毛風報比
   const R2 = AT(b, S0(), { position: { side: "long", avg: b.at(-1).c, lots: 1, date: b[590].d, stopCurrent: 12345, stopSince: T(b[590].d, "10:00") } });
   assert.equal(R2.plan.stop.method, "saved"); assert.equal(R2.plan.stop.price, 12345); assert.equal(R2.plan.stop.alternatives.length, 0);
 });
+
+// ---------- P1-4 候選進場品質模型（研究用） ----------
+const V4 = require("../eval4.js");
+test("候選品質：權重 35/20/30/15、只供研究、不影響決策；不使用未來資料；研究輸出樣本內外、消融、敏感度", () => {
+  assert.deepEqual(V4.CAND_W, { rrNet: 35, heat: 20, supValid: 30, mom: 15 });
+  const b = base(), R = AT(b, S0()), Q = R.v4.quality;
+  assert.ok(Q.candidate && Q.candidate.research); assert.ok(Q.candidate.score == null || (Q.candidate.score >= 0 && Q.candidate.score <= 100));
+  const s = S0(), ctx = E.prepare(b, s), ser = require("../backtest.js").series(E, ctx), i = 560;
+  const q1 = V4.quality(ctx, i, ser.SC, 1, s), cut = b.slice(0, i + 1), ctx2 = E.prepare(cut, s), ser2 = require("../backtest.js").series(E, ctx2);
+  const q2 = V4.quality(ctx2, i, ser2.SC, 1, s); assert.equal(q1.candidate.score, q2.candidate.score, "第 i 天的分數不受之後資料影響");
+  const st = V4.qualityStudy(ctx, ser.SC, s, { horizon: 5 });
+  assert.ok(st.rows > 50); assert.equal(st.ablation.length, 4); assert.equal(st.sensitivity.length, 8); assert.ok("outOfSample" in st.candidate); assert.match(st.note, /不代表勝率/);
+});
