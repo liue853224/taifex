@@ -189,6 +189,7 @@ details summary{cursor:pointer;color:var(--mut);font-size:14px;padding:6px 0}
   <div id="tp_dec"></div>
   <table class="kv" id="tp_tab"></table>
   <details id="tp_altbox"><summary>其他停損方法（比較用）</summary><table class="kv" id="tp_alt"></table></details>
+  <details><summary>三種情境：回測／突破／反轉</summary><div id="tp_scn"></div></details>
   <details><summary>進場品質明細</summary><table class="kv" id="tp_q"></table></details>
   <details><summary>風險與資料可信度</summary><div id="tp_risk"></div></details>
   <details><summary>停損後重新進場</summary><div id="tp_re"></div></details>
@@ -506,7 +507,12 @@ function buildForm(){
   $("frows").append(el("div",{class:"frow"},cb,el("span",{text:n}),w));
  }
  $("sform").innerHTML="";
- for(const [g,fs] of GROUPS){
+ // v4.3：一般參數在前；研究用參數（指標細節、候選模型）集中在後面，避免日常調整時混淆
+ const GEN=["商品與資料","進場條件","評分策略（只做多）","ATR 與停損","交易風險"],isGen=g=>GEN.some(x=>g.startsWith(x));
+ const ORD=[...GROUPS.filter(([g])=>isGen(g)),...GROUPS.filter(([g])=>!isGen(g))];let resHead=false;
+ $("sform").append(el("h3",{text:"一般參數"}));
+ for(const [g,fs] of ORD){
+  if(!isGen(g)&&!resHead){resHead=true;$("sform").append(el("h3",{text:"研究用參數"}),el("p",{class:"note",text:"指標細節、候選模型與權重門檻：調整後請到「回測驗證」重新檢查，不建議日常修改。"}));}
   const row=el("div",{class:"row"});
   for(const [p,l,t,opts] of fs){
    const id=fid(p);let inp;
@@ -892,6 +898,15 @@ function renderV4(){
    kv(rk,"淨風報比",P.rr==null?"—":`1 : ${fmt(P.rrNet??P.rr,2)}${P.rrGate?"":"（僅供參考）"}`,P.rrGate&&P.rr!=null&&(P.rrNet??P.rr)<P.rrMin?"warn":"");
    kv(rk,"每口預估停損損失",P.perLotNT==null?"—":`${fmt(P.perLotNT)} 元${P.budgetNT!=null?`；允許 ${P.lotsText}`:""}`,P.blocks&&P.blocks.length?"warn":"");}
   else kv(rk,"每口風險","持倉中：以有效停損計算，見「我的部位」");}
+ {const box=$("tp_scn");box.innerHTML="";const sc=v.scenarios;
+  if(!sc||!sc.available)box.append(el("p",{class:"note",text:sc&&sc.why||"無法計算"}));
+  else{const TS2={"已觸發":"up","接近":"warn","已失效":"dn"};for(const x of sc.list){const tb=el("table",{class:"kv"});
+    kv(tb,x.name,x.status,TS2[x.status]||"fl");if(x.status!=="資料不足"){kv(tb,"觸發",x.trigger);kv(tb,"失效",x.invalidation);if(x.entryZone)kv(tb,"進場區",`${fmt(x.entryZone[0])}～${fmt(x.entryZone[1])}`);
+    kv(tb,"停損",x.stop==null?"—":`${fmt(x.stop)}${x.stopSource==="atr"?"（沒有有效支撐，ATR 推估）":""}`);
+    kv(tb,"目標",x.target!=null?`${fmt(x.target)}${x.targetSource==="atr"?"（ATR 推估，不是實際壓力）":""}`:x.targetSource==="near"?"壓力太近，空間有限":"不設目標（順勢）");
+    kv(tb,"淨風報比",x.rrNet==null?(x.targetSource==="trend"?`—（停損 ${fmt(x.stopATR,1)}×ATR）`:"—"):`1 : ${fmt(x.rrNet,2)}`);
+    if(x.checks)kv(tb,"反轉條件",x.checks.map(c=>`${c.name}${c.ok===true?"✓":c.ok===false?"✗":"？"}`).join("；"));}else kv(tb,"說明",x.trigger);box.append(tb);}
+   box.append(el("p",{class:"note",text:sc.note}));}}
  const m=$("ov_more");m.innerHTML="";
  kv(m,"趨勢評分（模型）",tr.score==null?"未知":`${sgn(tr.score)}${fmt(tr.score,1)}（${tr.label}${v.trendModel==="v4c"?"，候選模型":""}）`,tc(tr.score));
  kv(m,"市場風險",v.risk?(v.risk.label||v.risk.level):"未知",v.risk&&v.risk.level==="高"?"warn":"");
