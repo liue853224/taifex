@@ -275,7 +275,7 @@ details summary{cursor:pointer;color:var(--mut);font-size:14px;padding:6px 0}
 <div class="card">
   <h2>均線扣抵分析</h2>
   <p class="note" id="dbasis"></p>
-  <label>未來 5 個交易日的假設收盤價（預設為最新價）</label>
+  <label>未來 5 個交易日的假設收盤價（預設為最新價；交易日以週一至週五推估，未含國定假日）</label>
   <div class="row" id="futin"></div>
   <div class="btns"><button class="btn2" id="futreset">全部改回最新價</button></div>
   <div class="scroll"><table class="num" id="dsum"></table></div>
@@ -854,7 +854,8 @@ function renderV4(){
  const v=R.v4||{},d=decisionNow(),Q4=v.quality||{},rg=v.regime||{},tr=v.trend||{},P=R.plan||{},g=R.scoreStrategy||{};
  $("ov_model").textContent=d.model;$("ov_sig").textContent=d.sig;$("ov_sig").className="sugt "+(SIGCLS[d.sig]||"fl");
  // 1. 價格／時間／狀態（價格與漲跌由 renderQuote 寫在上方；這裡補資料時間與可信度）
- {const rl=v.reliability,stt=[P.dataTime?`資料時間 ${P.dataTime}`:null,P.basis==="live"?"盤中暫時":"收盤確認",rl?`資料${rl.level}`:null].filter(Boolean);
+ {const rl=v.reliability,qq=R.quality||{},dk=qq.dataKinds||{},qc=qq.quoteCheck,bad=qc&&qc.present?qc.checks.filter(c=>c.ok===false):[];
+  const stt=[P.dataTime?`資料時間 ${P.dataTime}`:null,P.basis==="live"?"盤中暫時":"收盤確認",dk.weekly==="本週未完成"?"週線本週未完成":null,rl?`資料${rl.level}`:null,bad.length?`報價${bad[0].name}不符：${bad[0].why}`:null].filter(Boolean);
   $("ov_stat").textContent=stt.join("｜");$("ov_stat").className="note"+(rl&&rl.level!=="可信"?" warn":"");}
  const w=$("ov_why");w.innerHTML="";for(const x of d.why.slice(0,3)){const li=document.createElement("li");li.textContent=short(x);li.title=x;w.append(li);}
  {const j=R.scoreStrategy&&R.scoreStrategy.jump;if(j&&j.hit){const li=el("li",{class:"warn",text:`提醒：評分快速回升（${j.days} 日 ${sgn(j.from)}${fmt(j.from,1)} → ${sgn(j.to)}${fmt(j.to,1)}，+${fmt(j.delta,1)}），尚未達進場門檻，不是買進訊號`});w.append(li);}}
@@ -889,6 +890,9 @@ function renderV4(){
  const m=$("ov_more");m.innerHTML="";
  kv(m,"趨勢評分（模型）",tr.score==null?"未知":`${sgn(tr.score)}${fmt(tr.score,1)}（${tr.label}${v.trendModel==="v4c"?"，候選模型":""}）`,tc(tr.score));
  kv(m,"市場風險",v.risk?(v.risk.label||v.risk.level):"未知",v.risk&&v.risk.level==="高"?"warn":"");
+ {const qq=R.quality||{},qc=qq.quoteCheck,dk=qq.dataKinds||{};
+  if(qc&&qc.present)kv(m,"報價核對",`${qc.source}：${qc.allowed?"允許使用":"未設定為可用（不產生正式訊號）"}；${qc.checks.map(c=>`${c.name}${c.ok===true?"✓":c.ok===false?"✗":"？"}`).join(" ")}${qc.checks.some(c=>c.ok!==true)?"（"+qc.checks.filter(c=>c.ok!==true).map(c=>c.why).join("；")+"）":""}`,qc.checks.some(c=>c.ok===false)?"warn":"");
+  if(dk.daily)kv(m,"資料性質",`日 K：${dk.daily}；週線：${dk.weekly}；交易日曆：${dk.calendar}`);}
  const warn=[];if(v.error)warn.push("評價計算失敗："+v.error);if(tr.comparable===false)warn.push(`覆蓋率 ${tr.coverage}% 與近 20 日（${tr.coverageMedian20}%）不同，分數不宜直接比較`);
  $("ov_warn").textContent=warn.join("；");$("ov_warn").className="note"+(warn.length?" warn":"");
  // 交易規劃（同一份交易計畫）

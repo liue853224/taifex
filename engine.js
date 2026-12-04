@@ -384,6 +384,39 @@ const Engine = (() => {
   /** 組合給 analyze 的 quotes：備援報價依它自己的時間歸到日盤或夜盤，避免把夜盤收盤當成日盤報價 */
   function quotesMap(Q) { if (!Q) return {}; const m = {}; if (Q.other && Q.other.quote) m[Q.other.session] = Q.other.quote;
     if (Q.quote) m[Q.quote.fallback ? quoteSessionOf(Q.quote) : Q.session] = Q.quote; return m; }
+  /** 期交所商品代號的合約月份：TXFL6 → 月份代碼 L＝12、年尾數 6 → 取最接近 refYear 的年份（例 2026） */
+  function contractOfSymbol(sym, refYear) {
+    const m = /^(?:TXF|MXF|TMF)([A-L])(\d)/.exec(String(sym || "")); if (!m) return null;
+    const mm = m[1].charCodeAt(0) - 64, d = +m[2], ry = refYear || new Date().getUTCFullYear();
+    let y = ry - (ry % 10) + d; if (y < ry - 5) y += 10; if (y > ry + 5) y -= 10;
+    return `${y}${String(mm).padStart(2, "0")}`;
+  }
+  /** v4.3 報價核對：「允許使用」（使用者設定）與「已核對」（時間、合約、時段、日期都對得上）分開。
+   *  每項 ok：true 通過、false 不符、null 無法確認。verified＝全部 true。不改變進場資格（資格仍看 allowed）。 */
+  function quoteCheck(q, o) {
+    if (!q || !isNum(q.price)) return { present: false, allowed: false, verified: false, checks: [] };
+    const s = o.settings || DEFAULTS, now = o.now || Date.now(), today = tpeParts(now).date, qd = qdate(q), tt = String(q.time || "").padStart(6, "0"), checks = [];
+    const add = (name, ok, why) => checks.push({ name, ok, why });
+    const qms = qd && /^\d{6}$/.test(tt) ? Date.parse(`${qd}T${tt.slice(0, 2)}:${tt.slice(2, 4)}:${tt.slice(4, 6)}+08:00`) : NaN;
+    if (!isFinite(qms)) add("時間", false, "報價沒有可解析的日期時間");
+    else if (qms > now + 5 * 60e3) add("時間", false, `報價時間 ${qd} ${tt.slice(0, 2)}:${tt.slice(2, 4)} 晚於現在`);
+    else if (o.mstate !== "closed" && now - qms > (s.risk.staleMin || 10) * 60e3) add("時間", false, `報價已超過 ${s.risk.staleMin} 分鐘未更新`);
+    else add("時間", true, `${qd} ${tt.slice(0, 2)}:${tt.slice(2, 4)}`);
+    const qc = q.contract || contractOfSymbol(q.symbol, +today.slice(0, 4)), hc = o.lastBar && o.lastBar.contract || null;
+    if (!qc) add("合約", null, q.yahoo ? "Yahoo「近一」沒有標示合約月份，換月前後可能不是同一個合約" : "報價沒有合約資訊");
+    else if (!hc) add("合約", null, `報價 ${qc}；歷史資料沒有合約欄位可比對`);
+    else add("合約", qc === hc ? true : false, qc === hc ? qc : `報價 ${qc} 與歷史近月 ${hc} 不同（可能已換月）`);
+    const ss = quoteSessionOf(q), want = o.mstate === "day_open" ? "day" : o.mstate === "night_open" ? "night" : null;
+    if (!want) add("時段", true, `休市中；報價屬${ss === "day" ? "日盤" : "夜盤"}`);
+    else add("時段", ss === want ? true : false, ss === want ? (ss === "day" ? "日盤" : "夜盤") : `目前是${want === "day" ? "日盤" : "夜盤"}，報價卻屬${ss === "day" ? "日盤" : "夜盤"}`);
+    if (!qd) add("日期", false, "沒有日期");
+    else if (qd > today) add("日期", false, `報價日期 ${qd} 晚於今天`);
+    else if (o.lastBarDate && qd < o.lastBarDate) add("日期", false, `報價日期 ${qd} 早於歷史最後一根 ${o.lastBarDate}`);
+    else { const w = weekday(qd); add("日期", w >= 1 && w <= 5 || ss === "night" ? true : false, w >= 1 && w <= 5 ? qd : `${qd} 是週末`); }
+    const allowed = !(q.yahoo && s.trustYahoo === false);
+    return { present: true, allowed, verified: checks.every(c => c.ok === true), source: q.yahoo ? "Yahoo 股市" : q.fallback ? "期交所每日行情" : "期交所即時行情", checks,
+      note: "「允許使用」由你的設定決定，影響是否產生正式訊號；「已核對」只描述時間、合約、時段、日期是否對得上，不另外擋訊號" };
+  }
   /** Yahoo 股市「台指期近一（WTX&）」網頁解析（非官方備援；只取頁面上的成交價與更新時間，找不到就回傳 null，不猜） */
   function parseYahooFut(html, product) {
     const H = String(html || ""), strip = s => s.replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ");
@@ -455,7 +488,7 @@ const Engine = (() => {
       prev = next;
     }
     const nextDed = rows[0].deduct;
-    return { N, ok: true, ma: cur, dir: curDir, hist: ma.slice(Math.max(0, t - 19)), rows, nextDeduct: nextDed,
+    return { N, ok: true, calendarEstimated: true, ma: cur, dir: curDir, hist: ma.slice(Math.max(0, t - 19)), rows, nextDeduct: nextDed,
       gap: (isNum(curPrice) ? curPrice : closes[t]) - nextDed, gapPct: ((isNum(curPrice) ? curPrice : closes[t]) - nextDed) / nextDed * 100, minCloseUp: nextDed, turn };
   }
   function crossHints(dedMap) {
@@ -1184,7 +1217,8 @@ const Engine = (() => {
       const wMiss = miss.reduce((a, k) => a + (s.weights[k] || 0), 0), wOn = on.reduce((a, k) => a + (s.weights[k] || 0), 0);
       result.quality = { coverage, coverageMeaning: "有資料的因子權重佔啟用權重的比例；只代表數值是否齊全，不代表資料新鮮或可信",
         freshness: stale ? "stale" : dataState, historyComplete: opts.historyComplete ?? null, quoteSource: q ? (q.yahoo ? (yUnv ? "Yahoo 股市（未驗證）" : "Yahoo 股市（設定為可用）") : q.fallback ? "期交所每日收盤（非即時）" : "期交所即時行情") : "無報價",
-        sourceVerified: !yUnv, missingFactors: miss.map(k => ({ key: k, weight: s.weights[k] })), provisionalFactors: prov,
+        sourceVerified: !yUnv, sourceAllowed: !yUnv, quoteCheck: quoteCheck(q, { settings: s, now, mstate, lastBar: bars[tc], lastBarDate: bars[tc] ? bars[tc].d : null }),
+        dataKinds: { daily: bars[t].partial ? "盤中暫時（未收盤）" : "正式（已收盤）", weekly: FA.F.weekly && FA.F.weekly.provisional ? "本週未完成" : "已完成週", calendar: "推估（週一至週五，未含國定假日與颱風休市）" }, missingFactors: miss.map(k => ({ key: k, weight: s.weights[k] })), provisionalFactors: prov,
         renormalization: miss.length ? `缺少 ${miss.join("、")}（權重 ${wMiss}／${wOn}）：其餘因子的權重被放大 ${r2(wOn / Math.max(1, wOn - wMiss))} 倍重新正規化，分數比較容易走極端` : null,
         csvIssues: opts.csvIssues || null }; }
     // 評價解釋：各因子貢獻、與上一個收盤評價（同參數、同資料基準）比較、盤中與收盤差異、支持與風險
@@ -1351,7 +1385,7 @@ const Engine = (() => {
   }
   function rrRatio(risk, reward) { return risk > 0 && reward > 0 ? Math.round(reward / risk * 100) / 100 : null; }
 
-  return { liveScore, isLunarNewYearGap, attachSpotAmount, parseFmtqikAmount, parseFmtqikIndex, parseTwseIndexOHLC, gapCheck, barsHash, parseYahooFut, quoteSessionOf, quotesMap, VERSION, TZ, FACTORS, DEFAULTS, clone, migrate, validate, paramsVersion, minHistoryDays, mergeInto,
+  return { liveScore, isLunarNewYearGap, attachSpotAmount, parseFmtqikAmount, parseFmtqikIndex, parseTwseIndexOHLC, gapCheck, barsHash, parseYahooFut, quoteSessionOf, quotesMap, quoteCheck, contractOfSymbol, VERSION, TZ, FACTORS, DEFAULTS, clone, migrate, validate, paramsVersion, minHistoryDays, mergeInto,
     marketState, pickSession, nextTradingDays, addDays, monthRanges, parseDailyCsv, buildContinuous, quoteFromDaily,
     sma, ema, atr, pivots, percentileOf, deduction, crossHints, analyze, rrRatio, classify,
     prepare, factorsAt, predMA, strategyVersion, scoreHistory, momentum, scoreEvents, r2, isNum, weekday };

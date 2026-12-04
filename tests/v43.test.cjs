@@ -153,3 +153,23 @@ test("成交量分布：量能守恆、邊界、缺值與錯置不估算；估�
   const Z = LV.analyze(ctx, tc, ctx.C[tc], s), zs = [...Z.supports, ...Z.resistances].filter(z => z.groups.length === 1);
   for (const z of zs) { const full = 35 / 3; if (z.groups[0] === LV.GROUP_NAME.vp) assert.ok(Math.abs(z.strengthParts.indep - full * 0.5) < 0.02); else assert.ok(Math.abs(z.strengthParts.indep - full) < 0.02); }
 });
+
+// ---------- P1-7 報價可信度 ----------
+test("報價核對：允許使用與已核對分開；時間、合約、時段、日期逐項檢查；資料性質分開標示", () => {
+  assert.equal(E.contractOfSymbol("TXFL6-F", 2026), "202612"); assert.equal(E.contractOfSymbol("TXFA7-M", 2026), "202701"); assert.equal(E.contractOfSymbol("WTX&", 2026), null);
+  const now = Date.parse("2026-12-03T10:00:00+08:00"), lb = { d: "2026-12-02", contract: "202612" }, s = S0();
+  const ok = E.quoteCheck({ price: 22000, date: "20261203", time: "095900", symbol: "TXFL6-F" }, { settings: s, now, mstate: "day_open", lastBar: lb, lastBarDate: lb.d });
+  assert.equal(ok.allowed, true); assert.equal(ok.verified, true);
+  const y = E.quoteCheck({ price: 22000, date: "20261203", time: "095900", symbol: "WTX&", yahoo: true, fallback: true }, { settings: s, now, mstate: "day_open", lastBar: lb, lastBarDate: lb.d });
+  assert.equal(y.allowed, s.trustYahoo !== false); assert.equal(y.verified, false); assert.equal(y.checks.find(c => c.name === "合約").ok, null);
+  const s2 = S0(); s2.trustYahoo = false;
+  assert.equal(E.quoteCheck({ price: 22000, date: "20261203", time: "095900", yahoo: true }, { settings: s2, now, mstate: "day_open", lastBar: lb }).allowed, false);
+  const roll = E.quoteCheck({ price: 22000, date: "20261203", time: "095900", symbol: "TXFA7-F" }, { settings: s, now, mstate: "day_open", lastBar: lb, lastBarDate: lb.d });
+  assert.equal(roll.checks.find(c => c.name === "合約").ok, false);
+  const nightAtDay = E.quoteCheck({ price: 22000, date: "20261203", time: "045900", symbol: "TXFL6-M" }, { settings: s, now, mstate: "day_open", lastBar: lb, lastBarDate: lb.d });
+  assert.equal(nightAtDay.checks.find(c => c.name === "時段").ok, false); assert.equal(nightAtDay.checks.find(c => c.name === "時間").ok, false, "05:00 的報價到 10:00 已過期");
+  const fut = E.quoteCheck({ price: 22000, date: "20261204", time: "095900" }, { settings: s, now, mstate: "day_open", lastBar: lb });
+  assert.equal(fut.checks.find(c => c.name === "日期").ok, false);
+  assert.equal(E.quoteCheck(null, { settings: s, now }).present, false);
+  const R = AT(base(), S0()); assert.match(R.quality.dataKinds.calendar, /推估/); assert.ok(["正式（已收盤）", "盤中暫時（未收盤）"].includes(R.quality.dataKinds.daily));
+});
