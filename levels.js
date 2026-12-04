@@ -150,12 +150,16 @@ const Levels = (() => {
     }
     let t1Fallback = null;
     if (T1 == null) { const k = (s.atr && s.atr.targetATR) || 3; T1 = entry + side * k * A; t1Fallback = `${side > 0 ? "上方" : "下方"}沒有${side > 0 ? "壓力" : "支撐"}區，以 ${k}×ATR 推估（與原本計畫相同規則）`; }
+    // v4.3：取到跳動單位（保守方向，與即時計畫、回測共用 Backtest.roundPx）
+    let BTp = null; try { BTp = typeof Backtest !== "undefined" ? Backtest : null; } catch (e) { BTp = null; }
+    if (!BTp && typeof require === "function") { try { BTp = require("./backtest.js"); } catch (e) { BTp = null; } }
+    if (BTp) { stop = BTp.roundPx(stop, side, "stop"); T1 = BTp.roundPx(T1, side, "target"); T2 = BTp.roundPx(T2, side, "target"); }
     const risk = (entry - stop) * side, rw = t => (t == null ? null : (t - entry) * side);
     const rr = (rwd, extra = 0) => (rwd == null || risk <= 0 ? null : r2((rwd - extra) / (risk + extra)));
     const cpts = cost ? cost.points : 0;
     return { side, entry: r2(entry), stop: r2(stop), buffer: r2(buf), stopZone: stopZ ? { lo: stopZ.lo, hi: stopZ.hi, strength: stopZ.strength } : null,
       stopWhy: stopZ ? `${side > 0 ? "支撐" : "壓力"}區 ${stopZ.lo}～${stopZ.hi}（強度 ${stopZ.strength}）${side > 0 ? "下緣 −" : "上緣 +"} ATR 緩衝 ${r2(buf)}` : "沒有有效支撐壓力區，暫用 2×ATR",
-      target1: r2(T1), target2: r2(T2), t1Why: t1 ? `${side > 0 ? "壓力" : "支撐"}區 ${t1.lo}～${t1.hi}` : t1Fallback, t1Estimated: !t1,
+      target1: r2(T1), target2: r2(T2), t1Why: t1 ? `${side > 0 ? "壓力" : "支撐"}區 ${t1.lo}～${t1.hi}` : t1Fallback, t1Estimated: !t1, stopSource: stopZ ? "level" : "atr", targetSource: t1 ? "level" : "atr",
       t2Why: t2 ? `${side > 0 ? "壓力" : "支撐"}區 ${t2.lo}～${t2.hi}` : "沒有第二個區間",
       risk: r2(risk), reward1: r2(rw(T1)), reward2: r2(rw(T2)), rr1: rr(rw(T1)), rr2: rr(rw(T2)), rr1Net: rr(rw(T1), cpts), rr2Net: rr(rw(T2), cpts),
       costPoints: r2(cpts), lossPerLotTMF: risk > 0 ? Math.round(risk * 10 + (cost ? cost.tmfNT : 0)) : null,

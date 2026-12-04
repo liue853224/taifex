@@ -51,8 +51,49 @@ const Backtest = (() => {
   const lotsByLoss = (maxLoss, perLot) => (isNum(maxLoss) && maxLoss > 0 ? (isNum(perLot) && perLot > 0 ? Math.floor(maxLoss / perLot) : 0) : null);
   /** 共用「評分負轉正」觸發（即時建議與回測共用）：前一個收盤評分 < 0、這次評分 > 0，且還沒到一般進場門檻（到門檻就算一般進場） */
   const crossTrigger = (prev, cur, entry) => isNum(prev) && isNum(cur) && prev < 0 && cur > 0 && cur < entry;
+  /* ---------- v4.3 共用交易計畫核心（即時計畫、K 線圖、交易規劃、回測都用同一套數學） ---------- */
+  const TICK = 1;   // 台指期（大台／小台／微台）最小跳動 1 點
+  /** 價格取到跳動單位，一律往「保守」方向：多單停損往下、空單停損往上；多單目標往下、空單目標往上 */
+  function roundPx(px, side, role) {
+    if (!isNum(px)) return null;
+    const down = side > 0;   // 多單：停損與目標都往下取；空單：都往上取（role 保留給日後不同規則）
+    const v = px / TICK; return (down ? Math.floor(v + 1e-9) : Math.ceil(v - 1e-9)) * TICK;
+  }
+  /** 淨風報比：（目標毛利 − 來回成本）÷（停損損失＋來回成本），都用每口元計。報酬扣完成本 ≤ 0 → 0；缺值 → null */
+  function netRR(o) {
+    if (!isNum(o.entry) || !isNum(o.stop) || !isNum(o.target)) return null;
+    const side = o.side === -1 ? -1 : 1, mult = o.mult || 10;
+    const risk = perLotRisk({ side, entry: o.entry, stop: o.stop, mult, slip: o.slip, commission: o.commission, taxRate: o.taxRate });
+    if (!(risk > 0)) return null;
+    const gross = (o.target - o.entry) * side * mult, cost = 2 * (o.slip || 0) * mult + 2 * (o.commission || 0) + (o.taxRate || 0) * mult * (Math.abs(o.entry) + Math.abs(o.target));
+    const rw = gross - cost; return rw <= 0 ? 0 : r2(rw / risk);
+  }
+  /** 交易計畫核心：輸入已挑好的有效支撐／壓力價位，輸出取整後的停損、目標、毛／淨風報比與來源。
+   *  o：{ side, entry, support, resistance, atr, bufATR, fallbackATR(預設 2), targetATR(預設 3), noTarget:"trend"|"atr", minTargetATR(0.5), costs:{slipPts,commission,taxRate}, mult }
+   *  - 沒有有效支撐 → 停損用 ATR 推估（stopSource "atr"，只是備援）
+   *  - 沒有有效壓力 → noTarget="trend"：不設目標（順勢模式，風報比改看停損距離）；"atr"：ATR 推估目標（targetSource "atr"，不是實際壓力） */
+  function planCore(o) {
+    const side = o.side === -1 ? -1 : 1, A = o.atr, E = o.entry;
+    if (!isNum(E) || !isNum(A) || !(A > 0)) return { ok: false, why: "缺參考價或 ATR" };
+    const buf = (o.bufATR ?? 0.5) * A, fb = (o.fallbackATR ?? 2) * A;
+    let stop, stopSource;
+    if (isNum(o.support) && (E - o.support) * side > 0) { stop = o.support - side * buf; stopSource = "level"; } else { stop = E - side * fb; stopSource = "atr"; }
+    let target = null, targetSource = null;
+    if (isNum(o.resistance) && (o.resistance - E) * side >= (o.minTargetATR ?? 0.5) * A) { target = o.resistance; targetSource = "level"; }
+    else if (o.noTarget === "atr") { target = E + side * (o.targetATR ?? 3) * A; targetSource = "atr"; }
+    else targetSource = "trend";
+    stop = roundPx(stop, side, "stop"); target = roundPx(target, side, "target");
+    const risk = (E - stop) * side, c = o.costs || {}, mult = o.mult || 10;
+    const rr = target != null && risk > 0 && (target - E) * side > 0 ? r2((target - E) * side / risk) : target != null && risk > 0 ? 0 : null;
+    const rrNet = target != null ? netRR({ side, entry: E, stop, target, mult, slip: c.slipPts, commission: c.commission, taxRate: c.taxRate }) : null;
+    return { ok: risk > 0, side, entry: r2(E), stop, target, stopSource, targetSource, risk: r2(risk), stopATR: r2(risk / A), rr, rrNet,
+      stopNote: stopSource === "atr" ? `沒有有效${side > 0 ? "支撐" : "壓力"}，以 ${o.fallbackATR ?? 2}×ATR 推估（備援）` : null,
+      targetNote: targetSource === "atr" ? `ATR 推估目標（${o.targetATR ?? 3}×ATR），不是實際${side > 0 ? "壓力" : "支撐"}` : targetSource === "trend" ? "沒有有效目標：順勢模式，不設目標價" : null };
+  }
+  /** 淨風報比是否過正式門檻；順勢模式（沒有目標）改看停損距離 ≤ maxStopATR */
+  const rrGate = (pc, min, maxStopATR = 3) => !!pc && pc.ok && (pc.targetSource === "trend" ? isNum(pc.stopATR) && pc.stopATR <= maxStopATR : isNum(pc.rrNet) && pc.rrNet >= min);
   /** 共用移動停損：多單只往上收緊。stop＝目前停損；k＝ATR 倍數（0＝不移動） */
-  const trailStop = (stop, close, atr, k) => (stop == null || !(k > 0) || !isNum(close) || !isNum(atr) ? stop : Math.max(stop, close - k * atr));
+  const trailStop = (stop, close, atr, k) => (stop == null || !(k > 0) || !isNum(close) || !isNum(atr) ? stop : Math.max(stop, roundPx(close - k * atr, 1, "stop")));   // v4.3：取到跳動單位（往下）
 
   /** 逐日評分＋因子（一次算完整段歷史；每天只用當天以前的資料）。 */
   function series(E, ctx) {
@@ -132,7 +173,7 @@ const Backtest = (() => {
       // 3. 進場 → 今日開盤
       if (!pos && pendEntry) {
         const g = pendEntry; pendEntry = null; const px = b.o + cfg.slip, eqPrev = equity.length ? equity[equity.length - 1].eq : cfg.capital;
-        if (g.stopATR > 0 && isNum(ctx.atr[g.signalIdx])) g.stop = px - g.stopATR * ctx.atr[g.signalIdx];   // 評分策略：停損＝實際進場價 − N×ATR（訊號日 ATR）
+        if (g.stopATR > 0 && isNum(ctx.atr[g.signalIdx])) g.stop = roundPx(px - g.stopATR * ctx.atr[g.signalIdx], 1, "stop");   // 評分策略：停損＝實際進場價 − N×ATR（訊號日 ATR）
         let cancel = null;
         if (g.stop != null && px <= g.stop) cancel = "開盤跳空低於停損";
         else if (g.stop != null && g.target != null && (g.target - px) / (px - g.stop) < g.minRR) cancel = `跳空後風報比 ${r2((g.target - px) / (px - g.stop))} 不足`;
@@ -367,6 +408,6 @@ const Backtest = (() => {
     });
   }
   const affectsScore = path => path.split("+").some(p => /^(weights|volume|macd|boll|pivot|deduction|pctDays|enabled)/.test(p));
-  return { DEFAULTS, MULT, scaleSeries, entryEligibility, perLotRisk, lotsByLoss, crossTrigger, trailStop, series, simulate, metrics, monthly, scorePerformance, grid, split, objective, wfWindows, setPath, walkForward, SENS_PARAMS, robustness, affectsScore, MAX_COMBOS };
+  return { DEFAULTS, MULT, scaleSeries, entryEligibility, perLotRisk, lotsByLoss, TICK, roundPx, netRR, planCore, rrGate, crossTrigger, trailStop, series, simulate, metrics, monthly, scorePerformance, grid, split, objective, wfWindows, setPath, walkForward, SENS_PARAMS, robustness, affectsScore, MAX_COMBOS };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = Backtest;

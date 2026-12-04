@@ -135,7 +135,9 @@ test("風報比", () => {
   assert.equal(E.rrRatio(50, 100), 2); assert.equal(E.rrRatio(0, 100), null); assert.equal(E.rrRatio(50, -10), null);
   const bars = walk(420, 3), s = E.clone(E.DEFAULTS);
   const r = E.analyze({ bars, settings: s, now: SAT, overrides: { entry: 100, stop: 90, target: 125 } });
-  assert.equal(r.long.plan.rr, 2.5); assert.equal(r.long.plan.ok, true);
+  // v4.3：正式判斷改用淨風報比（扣來回手續費、滑價、稅）；毛風報比 2.5，扣成本後低於 2 → 不通過
+  assert.equal(r.long.plan.rr, 2.5); assert.ok(r.long.plan.rrNet < r.long.plan.rr); assert.equal(r.long.plan.ok, r.long.plan.rrNet >= s.rr.min);
+  const r3 = E.analyze({ bars, settings: s, now: SAT, overrides: { entry: 100, stop: 90, target: 140 } }); assert.ok(r3.long.plan.rrNet >= 2); assert.equal(r3.long.plan.ok, true);
   const r2 = E.analyze({ bars, settings: s, now: SAT, overrides: { entry: 100, stop: 90, target: 115 } });
   assert.equal(r2.long.plan.rr, 1.5); assert.equal(r2.long.plan.ok, false);
 });

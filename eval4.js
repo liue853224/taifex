@@ -188,6 +188,9 @@ const Eval4 = (() => {
   }
   /** 有效支撐壓力區版的 levelsFor：S／S2／R 改用 Levels 的有效區（停損與支撐距離用區的下緣、目標用壓力區下緣）；
    *  突破／跌破事件（brokenRes／brokenSup）仍用波段高低點。zones 可傳入已算好的結果（即時），否則就地計算（回測） */
+  // 延遲取得 Backtest（打包後的模組順序不固定，頂層直接讀取會碰到初始化前的常數）
+  let BTc; const BTget = () => { if (BTc !== undefined) return BTc; try { BTc = typeof Backtest !== "undefined" ? Backtest : null; } catch (e) { return null; }
+    if (!BTc && typeof require === "function") { try { BTc = require("./backtest.js"); } catch (e) { BTc = null; } } return BTc; };
   const LVmod = typeof Levels !== "undefined" ? Levels : (typeof require === "function" ? (() => { try { return require("./levels.js"); } catch (e) { return null; } })() : null);
   function levelsForZones(ctx, i, P, s, zones) {
     // 回測：就地計算，並和即時一樣納入當時已知錨點的 AVWAP（只用第 i 根以前的資料）
@@ -223,16 +226,22 @@ const Eval4 = (() => {
     const comps = [], missing = [], flags = {};
     // 停損：最近有效支撐 − 緩衝；沒有有效支撐 → 無有效停損
     const buf = A * s.atr.stopMult;
-    const stop = near ? (mirror ? near.p + buf : near.p - buf) : null, risk = stop == null ? null : (P - stop) * side;
-    let target = null, rr = null, rrMethod = null;
+    // v4.3：停損與目標取到跳動單位（保守方向），另算扣成本的淨風報比（正式門檻用淨值）
+    const BTmod = BTget(), RND = (px, role) => (BTmod && px != null ? BTmod.roundPx(px, side, role) : px);
+    const stop = near ? RND(mirror ? near.p + buf : near.p - buf, "stop") : null, risk = stop == null ? null : (P - stop) * side;
+    let target = null, rr = null, rrNet = null, rrMethod = null;
     const fr = mirror ? (lv.S && lv.S.p <= P - 0.5 * A ? lv.S : null) : (lv.R && lv.R.p >= P + 0.5 * A ? lv.R : null);
-    if (fr) { target = fr.p; rrMethod = "target"; }
+    if (fr) { target = RND(fr.p, "target"); rrMethod = "target"; }
     else if (!far || tt.type === "突破") rrMethod = "trail";   // 上方沒有任何有效壓力（創高）或突破型態：趨勢追蹤，用停損距離評估，不虛構目標價
-    if (risk != null && risk > 0 && target != null) rr = r2((target - P) * side / risk);
+    if (risk != null && risk > 0 && target != null) {
+      rr = r2((target - P) * side / risk);
+      const cs = s.costs || {}, mult = { TXF: 200, MXF: 50, TMF: 10 }[s.product] || 10;
+      rrNet = BTmod ? BTmod.netRR({ side, entry: P, stop, target, mult, slip: cs.slipPts, commission: cs.commission, taxRate: cs.taxRate }) : rr;
+    }
     // (1) 風報比
     let sRR = null, dRR;
     if (risk == null || risk <= 0) { missing.push("有效停損位置"); dRR = "沒有有效支撐，無法定出停損"; }
-    else if (rrMethod === "target") { sRR = rr >= 3 ? 1 : rr >= 2 ? 0.75 : rr >= 1.5 ? 0.5 : rr >= 1 ? 0.25 : 0; dRR = `1 : ${rr}`; }
+    else if (rrMethod === "target") { const v = rrNet ?? rr; sRR = v >= 3 ? 1 : v >= 2 ? 0.75 : v >= 1.5 ? 0.5 : v >= 1 ? 0.25 : 0; dRR = `淨 1 : ${v}（未扣成本 1 : ${rr}）`; }
     else if (rrMethod === "trail") { const k = risk / A; sRR = k <= 1.5 ? 0.8 : k <= 2.5 ? 0.6 : k <= 3.5 ? 0.4 : 0.2; dRR = `無上方壓力，停損距離 ${r1(k)}×ATR（移動停利評估）`; }
     else { missing.push("目標價"); dRR = `${mirror ? "下方" : "上方"} 0.5×ATR 內有壓力或沒有可用目標`; if (far && Math.abs(far.p - P) < 0.5 * A) flags.nearRes = true; }
     comps.push({ key: "rr", name: "風險報酬比", w: c.wRR, score: sRR, detail: dRR });
@@ -267,7 +276,7 @@ const Eval4 = (() => {
     return { levelSource: cfgOf(s).levelSource, side, score, normalizedScore: den ? r1(100 * num / den) : null, coverage: all ? r1(den / all * 100) : 0, grade, complete, missing, comps, type: tt.type, typeWhy: tt.why, flags,
       blocking: BLOCKING_MISSING.filter(m => missing.includes(m)), experimental: true, calibrated: false,
       overlap: "風報比與支撐位置都會因為支撐較近而加分（停損近 → 風報比高、支撐距離短），同一條件被重複獎勵；本版只揭露、未調整權重",
-      price: r2(P), stop: r2(stop), target: r2(target), rr, rrMethod, riskPts: r2(risk), stopATR: risk == null ? null : r2(risk / A), atr: r2(A),
+      price: r2(P), stop: r2(stop), target: r2(target), rr, rrNet, rrMethod, stopSource: near ? "level" : null, targetSource: rrMethod === "target" ? "level" : rrMethod === "trail" ? "trend" : null, riskPts: r2(risk), stopATR: risk == null ? null : r2(risk / A), atr: r2(A),
       support: near ? { price: r2(near.p), date: near.d } : null, resistance: far ? { price: r2(far.p), date: far.d } : null, bias20Pct: r1(bp),
       structureFail: lv.S ? r2(lv.S.p) : null, atrStop: r2(P - side * 2 * A), brokenSup: lv.brokenSup ? { price: r2(lv.brokenSup.p), at: ctx.bars[lv.brokenSup.brokenAt].d } : null };
   }
@@ -315,11 +324,11 @@ const Eval4 = (() => {
     const bull = x.ts >= SS.entry, bad = BAD_REG.includes(R.state);
     if (bull && !bad) {
       if (!Q || BLOCKING_MISSING.some(m => Q.missing.includes(m))) return { signal: "觀望", reasons: ["缺有效停損位置，不給正式買進"], formal: false };
-      const rrOk = Q.rrMethod === "target" ? Q.rr >= s.rr.min : Q.rrMethod === "trail" ? Q.stopATR <= 3 : false;
-      if (Q.score >= c.quality.buy && rrOk) { why.push(`趨勢 ${r1(x.ts)}，${R.state}`); why.push(`${Q.type}，品質 ${Q.score}`); why.push(Q.rrMethod === "target" ? `風報比 1 : ${Q.rr}` : `停損 ${Q.stopATR}×ATR`); return { signal: "買進", reasons: why, formal: true }; }
-      if (Q.flags.nearRes || (Q.rrMethod == null && Q.missing.includes("目標價"))) return { signal: "等待突破", reasons: [`壓力 ${Q.resistance ? Q.resistance.price : "—"} 太近`, Q.rr != null ? `風報比 1 : ${Q.rr}` : "沒有可用目標"].slice(0, 3), formal: false };
+      const rrOk = Q.rrMethod === "target" ? (Q.rrNet ?? Q.rr) >= s.rr.min : Q.rrMethod === "trail" ? Q.stopATR <= 3 : false;
+      if (Q.score >= c.quality.buy && rrOk) { why.push(`趨勢 ${r1(x.ts)}，${R.state}`); why.push(`${Q.type}，品質 ${Q.score}`); why.push(Q.rrMethod === "target" ? `淨風報比 1 : ${Q.rrNet ?? Q.rr}` : `停損 ${Q.stopATR}×ATR`); return { signal: "買進", reasons: why, formal: true }; }
+      if (Q.flags.nearRes || (Q.rrMethod == null && Q.missing.includes("目標價"))) return { signal: "等待突破", reasons: [`壓力 ${Q.resistance ? Q.resistance.price : "—"} 太近`, Q.rr != null ? `淨風報比 1 : ${Q.rrNet ?? Q.rr}` : "沒有可用目標"].slice(0, 3), formal: false };
       if (Q.flags.overheat || Q.flags.warm) return { signal: "等待回測", reasons: [`乖離第 ${Q.bias20Pct} 百分位`, `品質 ${Q.score}`], formal: false };
-      if (!rrOk) return { signal: "等待回測", reasons: [Q.rrMethod === "target" ? `風報比 1 : ${Q.rr} 不足 ${s.rr.min}` : `停損 ${Q.stopATR}×ATR 太遠`], formal: false };
+      if (!rrOk) return { signal: "等待回測", reasons: [Q.rrMethod === "target" ? `淨風報比 1 : ${Q.rrNet ?? Q.rr} 不足 ${s.rr.min}` : `停損 ${Q.stopATR}×ATR 太遠`], formal: false };
       return { signal: "等待回測", reasons: [`品質 ${Q.score} 未達 ${c.quality.buy}`], formal: false };
     }
     if (!bull && (["負分改善", "初步轉強"].includes(L.stage) || ["跌深反彈", "初步反轉"].includes(R.state) && R.dir !== -1)) return { signal: "等待反轉", reasons: [`評分 ${r1(x.ts)}（${L.stage}）`, R.state].slice(0, 3), formal: false };
@@ -351,7 +360,7 @@ const Eval4 = (() => {
       { name: "突破後回測成功", ok: Q && Q.type === "回測" },
       { name: "評分重新改善", ok: isNum(L.ch5) && L.ch5 > 0 && isNum(TS[i]) && TS[i] > (isNum(TS[k]) ? TS[k] : -Infinity) },
       { name: "高低點結構轉強", ok: !!(struct && prevLow && struct.p > prevLow.p) || !!(lv.brokenRes) },
-      { name: "重新進場風報比", ok: !!Q && (Q.rrMethod === "target" ? Q.rr >= s.rr.min : Q.rrMethod === "trail" && Q.stopATR <= 3) },
+      { name: "重新進場風報比", ok: !!Q && (Q.rrMethod === "target" ? (Q.rrNet ?? Q.rr) >= s.rr.min : Q.rrMethod === "trail" && Q.stopATR <= 3) },
     ];
     const n = items.filter(x => x.ok).length;
     return { since: ctx.bars[k].d, level: r2(lastExit.level), items, passed: n, ok: n >= 4 && items[5].ok, label: n >= 4 && items[5].ok ? "可考慮重新進場" : "尚未符合重新進場" };

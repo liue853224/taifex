@@ -68,3 +68,39 @@ test("停損觸發不改動持倉；持倉停損異動紀錄與舊資料相容",
   const r3 = PS.edit(old, old.positions[0].id, { stop: { current: 19950 } }, { now: "2026-12-04T10:00:00+08:00" });
   assert.deepEqual(r3.position.stop.log.map(x => [x.price, x.until]), [[19850, "2026-12-04T10:00:00+08:00"], [19950, null]]);
 });
+
+// ---------- P1-3 共用交易計畫核心 ----------
+const BT = require("../backtest.js");
+test("跳動單位取整：多單停損／目標往下、空單往上；NaN／Infinity 回傳 null", () => {
+  assert.equal(BT.roundPx(19800.7, 1, "stop"), 19800); assert.equal(BT.roundPx(20700.2, 1, "target"), 20700);
+  assert.equal(BT.roundPx(20200.2, -1, "stop"), 20201); assert.equal(BT.roundPx(19400.8, -1, "target"), 19401);
+  assert.equal(BT.roundPx(19800, 1, "stop"), 19800); assert.equal(BT.roundPx(NaN, 1, "stop"), null); assert.equal(BT.roundPx(Infinity, 1, "stop"), null);
+});
+test("淨風報比扣成本；成本吃掉報酬 → 0；停損錯邊或缺值 → null", () => {
+  const c = { mult: 10, slip: 1, commission: 20, taxRate: 0.00002 };
+  const g = BT.netRR({ side: 1, entry: 20000, stop: 19900, target: 20200, ...c });
+  assert.ok(g > 0 && g < 2, String(g));
+  assert.equal(BT.netRR({ side: 1, entry: 20000, stop: 19900, target: 20002, ...c }), 0);
+  assert.equal(BT.netRR({ side: 1, entry: 20000, stop: 20100, target: 20200, ...c }), null);
+  assert.equal(BT.netRR({ side: 1, entry: 20000, stop: null, target: 20200, ...c }), null);
+  assert.ok(BT.netRR({ side: -1, entry: 20000, stop: 20100, target: 19800, ...c }) > 0);
+});
+test("planCore：沒有有效支撐才用 ATR 備援；沒有壓力分順勢模式與 ATR 推估目標，不把推估當壓力", () => {
+  const base = { side: 1, entry: 20000, atr: 200, bufATR: 0.5, costs: { slipPts: 1, commission: 20, taxRate: 0.00002 }, mult: 10 };
+  const a = BT.planCore({ ...base, support: 19850.5, resistance: 20600.5 });
+  assert.equal(a.stopSource, "level"); assert.equal(a.stop, 19750); assert.equal(a.targetSource, "level"); assert.equal(a.target, 20600);
+  assert.ok(a.rrNet < a.rr); assert.equal(BT.rrGate(a, 2), a.rrNet >= 2);
+  const b = BT.planCore({ ...base }); assert.equal(b.stopSource, "atr"); assert.equal(b.stop, 19600); assert.equal(b.targetSource, "trend"); assert.equal(b.target, null); assert.match(b.targetNote, /順勢/);
+  assert.equal(BT.rrGate(b, 2), true, "順勢模式改看停損距離 2×ATR ≤ 3");
+  const c = BT.planCore({ ...base, noTarget: "atr" }); assert.equal(c.targetSource, "atr"); assert.match(c.targetNote, /不是實際壓力/);
+  const d = BT.planCore({ ...base, resistance: 20050 }); assert.equal(d.targetSource, "trend", "壓力太近（< 0.5×ATR）不當目標");
+  assert.equal(BT.planCore({ ...base, atr: 0 }).ok, false); assert.equal(BT.planCore({ ...base, entry: NaN }).ok, false);
+});
+test("即時計畫：新倉停損、目標取整，淨風報比 ≤ 毛風報比；持倉時唯一停損是已保存停損", () => {
+  const b = base(), R = AT(b, S0()), P = R.plan;
+  if (P.stop.price != null) assert.equal(P.stop.price, Math.floor(P.stop.price));
+  if (P.target != null) assert.equal(P.target, Math.floor(P.target));
+  if (P.rr != null) assert.ok(P.rrNet <= P.rr);
+  const R2 = AT(b, S0(), { position: { side: "long", avg: b.at(-1).c, lots: 1, date: b[590].d, stopCurrent: 12345, stopSince: T(b[590].d, "10:00") } });
+  assert.equal(R2.plan.stop.method, "saved"); assert.equal(R2.plan.stop.price, 12345); assert.equal(R2.plan.stop.alternatives.length, 0);
+});

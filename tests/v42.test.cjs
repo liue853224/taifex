@@ -88,9 +88,10 @@ test("9. 風報比試算的預設停損與目標，用 K 線圖同一套「有�
   const R = AT(B, S0()), Z = R.levels.zones, ok = z => z.strength >= 35 || z.effectiveTests >= 1, p = R.long.plan, A = R.indicators.atr;
   assert.equal(p.basis, "zones"); assert.ok(p.pivot && p.pivot.stop != null, "舊 Pivot 版保留作比較");
   const sup = [...Z.supports, ...(Z.current ? [Z.current] : [])].filter(ok).filter(z => z.lo < p.entry).sort((a, b) => b.lo - a.lo)[0];
-  if (sup) assert.ok(Math.abs(p.stop - (sup.lo - A * 0.5)) < 0.02, `${p.stop} vs ${sup.lo}`); else assert.match(p.stopWhy, /沒有有效支撐/);
+  // v4.3：停損與目標取到跳動單位（多單都往下，保守）
+  if (sup) assert.equal(p.stop, Math.floor(sup.lo - A * 0.5 + 1e-9), `${p.stop} vs ${sup.lo}`); else assert.match(p.stopWhy, /沒有有效支撐/);
   const res = [...Z.resistances, ...(Z.current ? [Z.current] : [])].filter(ok).filter(z => z.lo > p.entry).sort((a, b) => a.lo - b.lo)[0];
-  if (res) assert.equal(p.target, res.lo); else assert.match(p.tgtWhy, /沒有有效壓力/);
+  if (res) assert.equal(p.target, Math.floor(res.lo + 1e-9)); else assert.match(p.tgtWhy, /沒有有效壓力/);
   const R2 = E.analyze({ bars: B, settings: S0(), ohlc: true, historyComplete: true, now: Date.parse(B.at(-1).d + "T20:00:00+08:00"), overrides: { stop: P - 500, target: P + 1500 } });
   assert.equal(R2.long.plan.stopWhy, "自訂"); assert.equal(R2.long.plan.rr, 3);
 });
@@ -104,7 +105,7 @@ test("10. 綜合決策的支撐壓力依據可切換；新安裝預設有效區�
   assert.equal(R1.v4.quality.levelSource, "swing"); assert.equal(R2.v4.quality.levelSource, "zones");
   const Z = R2.levels.zones, ok = z => z.strength >= 35 || z.effectiveTests >= 1, A = R2.v4.quality.atr;
   const sup = [...Z.supports, ...(Z.current ? [Z.current] : [])].filter(ok).filter(z => z.lo < R2.v4.quality.price).sort((a, b) => b.lo - a.lo)[0];
-  if (sup) assert.ok(Math.abs(R2.v4.quality.stop - (sup.lo - 0.5 * A)) < 0.05); else assert.equal(R2.v4.quality.stop, null);
+  if (sup) assert.equal(R2.v4.quality.stop, Math.floor(sup.lo - 0.5 * A + 1e-9))   // v4.3：停損取到跳動單位（多單往下）; else assert.equal(R2.v4.quality.stop, null);
   assert.equal(R2.plan.stop.price, R2.v4.quality.stop, "交易計畫採用的技術停損跟著切換");
 });
 test("11. 盤中報價沒有成交量時，AVWAP 與 OBV 仍有數值（沿用最後完成 K）", () => {

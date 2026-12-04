@@ -915,8 +915,13 @@ const Engine = (() => {
       }
       if (isNum(ov.stop)) { stop = ov.stop; stopWhy = "自訂"; }
       if (isNum(ov.target)) { target = ov.target; tgtWhy = "自訂"; }
+      const BTp = typeof Backtest !== "undefined" ? Backtest : (typeof require === "function" ? (() => { try { return require("./backtest.js"); } catch (e) { return null; } })() : null);
+      if (BTp) { if (!isNum(ov.stop)) stop = BTp.roundPx(stop, side, "stop"); if (!isNum(ov.target)) target = BTp.roundPx(target, side, "target"); }
+      const tEst = !isNum(ov.target) && /推估/.test(tgtWhy), cs = s.costs || DEFAULTS.costs, m0 = { TXF: 200, MXF: 50, TMF: 10 }[s.product] || 10;
       const risk = (entry - stop) * side, reward = (target - entry) * side;
-      return { side, entry: r2(entry), stop: r2(stop), target: r2(target), stopWhy, tgtWhy, risk: r2(risk), reward: r2(reward), rr: rrRatio(risk, reward), ok: risk > 0 && reward > 0 && rrRatio(risk, reward) >= s.rr.min, basis: "zones",
+      const rrNet = BTp ? BTp.netRR({ side, entry, stop, target, mult: m0, slip: cs.slipPts, commission: cs.commission, taxRate: cs.taxRate }) : rrRatio(risk, reward);
+      return { side, entry: r2(entry), stop: r2(stop), target: r2(target), stopWhy, tgtWhy, risk: r2(risk), reward: r2(reward), rr: rrRatio(risk, reward), rrNet, ok: risk > 0 && reward > 0 && isNum(rrNet) && rrNet >= s.rr.min, basis: "zones",
+        targetSource: isNum(ov.target) ? "custom" : tEst ? "atr" : "level", stopSource: isNum(ov.stop) ? "custom" : /暫用/.test(stopWhy) ? "atr" : "level",
         tooClose: target != null && Math.abs(target - entry) < 0.5 * A ? "目標距進場價不到 0.5×ATR，空間有限" : null, pivot: planPivot(side) };
     };
 
@@ -959,7 +964,7 @@ const Engine = (() => {
       const conds = [
         { name: "多空評分", pass: score != null && (side > 0 ? score >= T.bull : score <= T.bear), detail: `${r2(score)}（門檻 ${side > 0 ? "≥ " + T.bull : "≤ " + T.bear}）` },
         { name: "資料覆蓋率", pass: risk.coverageOk && !stale, detail: `${r2(coverage)}%（最低 ${s.minCoverage}%）${stale ? "，資料過期" : ""}` },
-        { name: "風險報酬比", pass: p.ok, detail: p.rr == null ? "無法計算" : `1 : ${p.rr}（最低 1 : ${s.rr.min}）` },
+        { name: "風險報酬比", pass: p.ok, detail: p.rr == null ? "無法計算" : `淨 1 : ${p.rrNet ?? p.rr}（最低 1 : ${s.rr.min}）${p.targetSource === "atr" ? "；目標是 ATR 推估，不是實際壓力" : ""}` },
         { name: side > 0 ? "突破或回測確認" : "跌破或反彈受阻確認", pass: tm.confirmed, detail: tm.why },
         { name: side > 0 ? "未過熱" : "未超跌", pass: side > 0 ? !risk.hot : !risk.cold, detail: b20 == null ? "百分位資料不足" : `MA20 乖離百分位 ${b20}` },
       ];
@@ -1269,17 +1274,19 @@ const Engine = (() => {
     // 12c. 共用交易計畫（v4.1）：總覽、交易規劃與建議理由都引用這一份；單筆最大虧損不足 1 口時擋下正式買進
     {
       const v4 = result.v4 || {}, dm = (V4e ? V4e.cfgOf(s).decisionModel : "v3") === "v4" && v4.decision ? "v4" : "v3", Q4 = v4.quality || {}, CS = s.costs || DEFAULTS.costs;
-      const atrStop = SS.stopATR > 0 && isNum(ctx.atr[tc]) ? r2(P - SS.stopATR * ctx.atr[tc]) : null, lsl = result.levels.lastSwingLow;
+      const RP = (px, role) => (BTm && isNum(px) ? BTm.roundPx(px, 1, role) : px);   // v4.3：取到跳動單位，多單往下（保守）
+      const atrStop = SS.stopATR > 0 && isNum(ctx.atr[tc]) ? RP(P - SS.stopATR * ctx.atr[tc], "stop") : null, lsl = result.levels.lastSwingLow;
       const alts = [{ key: "atr", name: `ATR 停損（現價 − ${SS.stopATR}×ATR）`, price: atrStop }, { key: "tech", name: "技術停損（有效支撐 − 緩衝）", price: isNum(Q4.stop) ? Q4.stop : null },
-        { key: "struct", name: "結構失效（收盤跌破前低）", price: lsl ? r2(lsl.price - (bars[tc].adj || 0)) : null }];
+        { key: "struct", name: "結構失效（收盤跌破前低）", price: lsl ? RP(lsl.price - (bars[tc].adj || 0), "stop") : null }];
       const side = posShort ? "short" : posIn ? "long" : "flat";
       // 持倉時：主要停損一律是「已保存停損」（出場判斷用的同一個值）；新計算的值只列為調整建議，人工採用才更新
       const saved = side === "flat" ? null : (sig.actualStop || {}), chosenKey = side !== "flat" ? "saved" : dm === "v4" ? "tech" : "atr";
       const stop = side !== "flat" ? { key: "saved", name: "已保存停損", price: isNum(saved.current) ? saved.current : null } : alts.find(a => a.key === chosenKey);
       // 目標價：評分門檻用 K 線圖同一套「有效壓力區」（下緣）；綜合決策沿用它自己的技術目標（第 2 步再評估是否統一）
       const vRes = ZV && dm === "v3" ? [...ZV.resistances, ...(ZV.current ? [ZV.current] : [])].filter(zValid).map(z => r2(z.lo - (bars[tc].adj || 0))).filter(x => x > P).sort((a, b) => a - b)[0] : undefined;
-      const target = dm === "v3" && ZV ? (vRes ?? null) : isNum(Q4.target) && Q4.rrMethod === "target" ? Q4.target : null;
+      const target = RP(dm === "v3" && ZV ? (vRes ?? null) : isNum(Q4.target) && Q4.rrMethod === "target" ? Q4.target : null, "target");
       const rr = side === "flat" && isNum(stop.price) && target != null && P > stop.price ? r2((target - P) / (P - stop.price)) : null;
+      const rrNet = rr == null || !BTm ? null : BTm.netRR({ side: 1, entry: P, stop: stop.price, target, mult: mult0, slip: CS.slipPts, commission: CS.commission, taxRate: CS.taxRate });
       const perLot = BTm && side === "flat" && isNum(stop.price) ? BTm.perLotRisk({ entry: P, stop: stop.price, mult: mult0, slip: CS.slipPts, commission: CS.commission, taxRate: CS.taxRate }) : null;
       const budget = s.risk && isNum(s.risk.maxLossNT) && s.risk.maxLossNT > 0 ? s.risk.maxLossNT : null, allowed = BTm ? BTm.lotsByLoss(budget, perLot) : null;
       // 本次建議的訊號（依選定的決策模型）
@@ -1315,8 +1322,9 @@ const Engine = (() => {
         stopAdjust: side === "long" && pstop ? (pstop.suggestedTrail != null ? { price: pstop.suggestedTrail, why: `移動停損建議（${SS.trailATR}×ATR，只收緊）；按「採用建議停損」才會更新` }
           : stop.price == null && pstop.refTodayATR != null ? { price: pstop.refTodayATR, why: `參考：現價 − ${SS.stopATR}×ATR（未生效；請到「我的部位」設定停損）` } : null) : null,
         target, targetNote: dm === "v3" && ZV ? (target == null ? "上方沒有有效壓力區：不設目標價" : "最近的有效壓力區下緣") : target == null ? (Q4.rrMethod === "trail" ? "上方沒有有效壓力：不設目標價（移動停利）" : "沒有有效目標價") : "最近的有效壓力",
-        rr, rrMethod: rr == null ? null : "（目標 − 參考進場價）÷（參考進場價 − 採用停損）", rrGate: dm === "v4", rrMin: s.rr.min,
-        rrNote: dm === "v4" ? `綜合決策要求風報比 ≥ ${s.rr.min}（上方沒有壓力時改看停損距離 ≤ 3×ATR）` : "評分門檻策略不以風報比作為進場條件，這裡只供參考",
+        rr, rrNet, rrMethod: rr == null ? null : "淨風報比＝（目標 − 參考進場價）×每點價值 − 來回成本，除以（停損損失＋來回成本）", rrGate: dm === "v4", rrMin: s.rr.min,
+        targetSource: target != null ? "level" : "trend", stopSource: side !== "flat" ? "saved" : chosenKey === "tech" ? (isNum(stop.price) ? "level" : null) : chosenKey,
+        rrNote: dm === "v4" ? `綜合決策要求淨風報比 ≥ ${s.rr.min}（上方沒有壓力時改看停損距離 ≤ 3×ATR）` : "評分門檻策略不以風報比作為進場條件，這裡只供參考",
         perLotNT: perLot == null ? null : Math.round(perLot), costs: { ...CS, mult: mult0 }, budgetNT: budget, allowedLots: allowed,
         lotsText: budget == null ? "未設定" : perLot == null ? "無法計算（沒有停損）" : `${allowed} 口`, blocks, pending,
         noAutoFill: "建議不會自動新增或修改持倉；實際成交請到「我的部位」手動確認" };
