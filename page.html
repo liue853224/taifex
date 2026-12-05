@@ -102,7 +102,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid #
 details summary{cursor:pointer;color:var(--mut);font-size:14px;padding:6px 0}
 .seg{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px}.seg button{border:1px solid var(--line);background:var(--card);color:var(--mut);border-radius:9px;font:inherit;font-size:14px;min-height:38px;padding:0 12px;cursor:pointer}
 .seg button.on{background:var(--acc);color:var(--bg);border-color:var(--acc)}
-.chk2{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink);margin:0}.chk2 input{width:20px;height:20px;min-height:0}
+.chk2{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink);margin:0}.chk2 input{width:20px;height:20px;min-height:0;flex:none}
 .mom{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:10px}.mom div{background:var(--bg);border-radius:10px;padding:8px 10px;font-size:12px;color:var(--mut)}
 .mom b{display:block;font-size:17px;color:var(--ink);font-variant-numeric:tabular-nums}@media(max-width:520px){.mom{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .stc{border:1px solid var(--line);border-radius:14px;padding:14px;margin-top:12px}.stc h3{margin:0;display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
@@ -405,9 +405,10 @@ details summary{cursor:pointer;color:var(--mut);font-size:14px;padding:6px 0}
 </div>
 <div id="sform"></div>
 <div class="card" id="alcard"><h2>Discord 推播與多裝置同步</h2>
-  <p class="note">App 沒開時也能收到提醒：盤中（日盤與夜盤）每 15 分鐘用即時評分檢查買進／賣出訊號（假設你是空手，連續兩次成立才通知）；觸及已保存停損時立即通知；收盤後送一則摘要，確認當天訊號並列出你的持倉狀況。需要先在 Cloudflare 完成設定（Webhook、推播金鑰、KV、排程）。推播只負責提醒，不會下單、不會改動持倉紀錄。</p>
+  <p class="note">App 沒開時也能收到提醒：盤中（日盤與夜盤）每 15 分鐘用即時評分檢查買進／賣出訊號（假設你是空手，連續兩次成立才通知）與評分變化；每分鐘檢查短時間急漲急跌；觸及已保存停損時立即通知；收盤後送一則摘要，確認當天訊號並列出你的持倉狀況。需要先在 Cloudflare 完成設定（Webhook、推播金鑰、KV、排程）。推播只負責提醒，不會下單、不會改動持倉紀錄。</p>
   <div class="row"><div><label for="al_key">同步／推播金鑰（與 Cloudflare 的 ALERT_KEY 相同；每台裝置都要填一次，金鑰本身不會同步）</label><input id="al_key" type="password" autocomplete="off"></div></div>
-  <div class="row"><label class="chk2"><input type="checkbox" id="al_sig" checked> 盤中買進／賣出訊號（每 15 分鐘，假設空手）</label><label class="chk2"><input type="checkbox" id="al_stop" checked> 觸及已保存停損（每分鐘，看持倉）</label><label class="chk2"><input type="checkbox" id="al_sum" checked> 收盤摘要（14:45 後）</label></div>
+  <div class="row"><label class="chk2"><input type="checkbox" id="al_sig" checked> 盤中買進／賣出訊號（每 15 分鐘，假設空手）</label><label class="chk2"><input type="checkbox" id="al_stop" checked> 觸及已保存停損（每分鐘，看持倉）</label><label class="chk2"><input type="checkbox" id="al_sum" checked> 收盤摘要（14:45 後）</label><label class="chk2"><input type="checkbox" id="al_sev" checked> 盤中評分變化（負轉正、升破進場、跌破出場；每 15 分鐘）</label><label class="chk2"><input type="checkbox" id="al_mv" checked> 盤中急漲急跌（每分鐘）</label></div>
+  <div class="row"><div><label for="al_mvw">急漲急跌：幾分鐘內</label><input id="al_mvw" type="number" min="3" max="30" step="1" inputmode="numeric"></div><div><label for="al_mvp">漲跌幅達（%）</label><input id="al_mvp" type="number" min="0.2" max="5" step="0.1" inputmode="decimal"></div></div>
   <div class="btns"><button class="btn2" id="al_save">儲存並同步</button><button class="btn2" id="al_test">傳送測試訊息</button><button class="btn2" id="al_stat">檢查狀態</button></div>
   <p class="note" id="al_msg" role="status"></p>
   <h3>多裝置同步</h3>
@@ -547,8 +548,9 @@ function loadSettings(){
  S=s;fillForm(S);pvLogRender();
  if(!$("rlots").value)$("rlots").value=S.rr.lots;
 }
-(()=>{const o=alOpts();$("al_key").value=alKey();$("al_stop").checked=o.stop;$("al_sum").checked=o.summary;$("al_sig").checked=o.signal!==false;})();
-$("al_save").onclick=async()=>{try{localStorage.setItem(AL_KEY,$("al_key").value.trim());localStorage.setItem(AL_OPT,JSON.stringify({stop:$("al_stop").checked,summary:$("al_sum").checked,signal:$("al_sig").checked}));}catch(e){$("al_msg").textContent="這個瀏覽器不允許儲存";return;}
+(()=>{const o=alOpts();$("al_key").value=alKey();$("al_stop").checked=o.stop;$("al_sum").checked=o.summary;$("al_sig").checked=o.signal!==false;$("al_sev").checked=o.scoreEvt!==false;$("al_mv").checked=o.move!==false;$("al_mvw").value=o.moveWin??5;$("al_mvp").value=o.movePct??0.5;})();
+$("al_save").onclick=async()=>{try{localStorage.setItem(AL_KEY,$("al_key").value.trim());localStorage.setItem(AL_OPT,JSON.stringify({stop:$("al_stop").checked,summary:$("al_sum").checked,signal:$("al_sig").checked,scoreEvt:$("al_sev").checked,move:$("al_mv").checked,
+  moveWin:Math.min(30,Math.max(3,Math.round(+$("al_mvw").value||5))),movePct:Math.min(5,Math.max(0.2,+$("al_mvp").value||0.5))}));}catch(e){$("al_msg").textContent="這個瀏覽器不允許儲存";return;}
  $("al_msg").className="note";$("al_msg").textContent="同步中…";await alSync(false);await syPull();};
 $("sy_now").onclick=()=>{syMsg("同步中…");const m=syMeta();(m.dirty?syPush():syPull());};
 $("sy_restore").onclick=()=>syRestore();
@@ -648,7 +650,7 @@ function psLoad(){
 /* ---------- Discord 推播：把「已保存停損」與設定同步到 Worker（金鑰只存在這個瀏覽器） ---------- */
 var AL_KEY="taifex_alert_key",AL_OPT="taifex_alert_opts";   // var／function：頁面前段的初始化也能使用
 function alKey(){try{return localStorage.getItem("taifex_alert_key")||"";}catch(e){return "";}}
-function alOpts(){let o={stop:true,summary:true,signal:true};try{o={...o,...JSON.parse(localStorage.getItem("taifex_alert_opts")||"{}")};}catch(e){}return o;}
+function alOpts(){let o={stop:true,summary:true,signal:true,scoreEvt:true,move:true,moveWin:5,movePct:0.5};try{o={...o,...JSON.parse(localStorage.getItem("taifex_alert_opts")||"{}")};}catch(e){}return o;}
 function alPos(){const p=curPos();if(!p)return null;const st=p.stop||{},cur=st.current!=null?st.current:st.initial;
  return {side:p.side,avg:p.avg,lots:p.lots,date:p.openedAtKnown===false?null:String(p.openedAt).slice(0,10),stop:cur??null,since:cur!=null?(st.currentSince||null):null,entryRule:p.entryRule||null,entryScore:p.entryScore??null,contract:p.contract||null};}
 async function alCall(path,body){const k=alKey();if(!k)throw new Error("尚未填推播金鑰");

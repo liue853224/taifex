@@ -519,7 +519,47 @@ async function handle(url, req) {
  *   4. Cron 觸發器：* * * * *（每分鐘）
  * 推播只負責提醒：不會下單、不會改動「我的部位」的成交紀錄；建議以 App 畫面為準。 */
 let ENV = {};
-const ALERT_DEF = { stop: true, summary: true, signal: true };   // 停損（看持倉）、收盤摘要、盤中買進／賣出訊號（不看持倉，假設空手）
+const ALERT_DEF = { stop: true, summary: true, signal: true, scoreEvt: true, move: true, moveWin: 5, movePct: 0.5 };   // 停損（看持倉）、收盤摘要、盤中買進／賣出訊號（假設空手）、盤中評分變化、短時間劇烈漲跌
+/** 推播選項正規化（App 傳來的值不可信）：急漲急跌視窗 3～30 分鐘、門檻 0.2～5% */
+function normOpts(x) {
+  const o = { ...ALERT_DEF, ...(x || {}) }, num = (v, lo, hi, d) => (isFinite(+v) ? Math.min(hi, Math.max(lo, +v)) : d);
+  return { stop: !!o.stop, summary: !!o.summary, signal: o.signal !== false, scoreEvt: o.scoreEvt !== false, move: o.move !== false, moveWin: Math.round(num(o.moveWin, 3, 30, 5)), movePct: Math.round(num(o.movePct, 0.2, 5, 0.5) * 100) / 100 };
+}
+/** 盤別代號：夜盤跨午夜時，凌晨仍算前一天開始的那個夜盤 */
+const sessKey = (T, mstate) => mstate === "night_open" ? `${T.min < 300 ? new Date(Date.parse(T.iso + "T00:00:00Z") - 864e5).toISOString().slice(0, 10) : T.iso}N` : `${T.iso}D`;
+const hmOf = ms => new Date(ms + 8 * 3600e3).toISOString().slice(11, 16);
+/** 短時間劇烈漲跌：比較現價與最近 win 分鐘內的價格，漲跌幅 ≥ pct% 就通知；同方向 15 分鐘內只通知一次。
+ *  價格樣本存在 KV「px」（日盤每 2 分鐘、夜盤每 3 分鐘寫一次，控制在免費額度內）；換盤或換約就重來。 */
+function moveCheck(buf, q, now, o, key, mstate, T) {
+  const t = qTime(q), p = q.price, con = q.symbol || "近一", res = { buf, msg: null, write: false };
+  if (!isFinite(p) || !isFinite(t) || now - t > 5 * 60e3) return res;
+  if (!buf || buf.s !== key || buf.c !== con) res.buf = buf = { s: key, c: con, a: [], up: 0, dn: 0 };
+  buf.a = buf.a.filter(x => t - x[0] <= 35 * 60e3 && x[0] < t);
+  let best = null; for (const [ts, px] of buf.a) if (t - ts <= o.moveWin * 60e3) { const ch = (p - px) / px * 100; if (!best || Math.abs(ch) > Math.abs(best.ch)) best = { ts, px, ch }; }
+  if (best && Math.abs(best.ch) >= o.movePct) {
+    const dir = best.ch > 0 ? "up" : "dn";
+    if (now - (buf[dir] || 0) >= 15 * 60e3) {
+      const mins = Math.max(1, Math.round((t - best.ts) / 60e3)), pts = p - best.px;
+      res.msg = `${dir === "up" ? "🔺 **盤中急漲**" : "🔻 **盤中急跌**"}｜${mstate === "night_open" ? "夜盤" : "日盤"}\n${mins} 分鐘內 ${pts > 0 ? "+" : ""}${Math.round(pts)} 點（${best.ch > 0 ? "+" : ""}${best.ch.toFixed(2)}%）\n${hmOf(best.ts)} ${Math.round(best.px)} → ${hmOf(t)} ${Math.round(p)}｜今日高 ${isFinite(q.high) ? Math.round(q.high) : "—"} 低 ${isFinite(q.low) ? Math.round(q.low) : "—"}｜來源 ${q.src}`;
+      buf[dir] = now; res.write = true;
+    }
+  }
+  const step = mstate === "night_open" ? 3 : 2, lastTs = buf.a.length ? buf.a[buf.a.length - 1][0] : 0;
+  if (t - lastTs >= (step - 0.5) * 60e3 && T.min % step === 0) { buf.a.push([t, p]); res.write = true; }
+  return res;
+}
+/** 盤中評分變化：負轉正、升破進場門檻、跌破出場門檻（同一盤同一種只通知一次）。比較對象：本盤上一次檢查的評分；本盤第一次用最近收盤評分 */
+function scoreEvents(sg, sc, s, key) {
+  const SS = s.scoreStrategy, now = sc.score, ev = [];
+  if (!isFinite(now)) return ev;
+  const prev = sg.lastKey === key && isFinite(sg.lastScore) ? sg.lastScore : isFinite(sc.closeScore) ? sc.closeScore : null, sent = sg.evSent && sg.evSent.k === key ? sg.evSent : { k: key };
+  if (prev == null) return ev;
+  const add = (id, cond, txt) => { if (cond && !sent[id]) { ev.push(txt); sent[id] = 1; } };
+  add("cross", prev < 0 && now > 0, `評分負轉正（${r1(prev)} → ${r1(now)}）`);
+  add("entry", prev < SS.entry && now >= SS.entry, `評分升破進場門檻 ${SS.entry}（${r1(prev)} → ${r1(now)}）`);
+  add("exit", prev >= SS.exit && now < SS.exit, `評分跌破出場門檻 ${SS.exit}（${r1(prev)} → ${r1(now)}）`);
+  sg.evSent = sent; return ev;
+}
 const tpeMin = ms => { const d = new Date(ms + 8 * 3600e3); return { iso: d.toISOString().slice(0, 10), min: d.getUTCHours() * 60 + d.getUTCMinutes(), wd: d.getUTCDay(), hm: d.toISOString().slice(11, 16) }; };
 async function discord(content) {
   if (!ENV.DISCORD_WEBHOOK) throw new Error("尚未設定 DISCORD_WEBHOOK");
@@ -539,11 +579,19 @@ const qTime = q => { const d = String(q.date), t = String(q.time).padStart(6, "0
 /** 每分鐘執行：盤中檢查已保存停損、報價是否中斷；日盤收盤後送一次摘要 */
 async function runAlerts(opt = {}) {
   const now = opt.now || Date.now(), T = tpeMin(now), mstate = Engine.marketState(now), out = { at: T.hm, mstate, sent: [] };
-  const cfg = (await kvGet("cfg")) || {}, st = (await kvGet("state")) || {}, o = { ...ALERT_DEF, ...(cfg.opts || {}) }, pos = cfg.position || null;
+  const cfg = (await kvGet("cfg")) || {}, st = (await kvGet("state")) || {}, o = normOpts(cfg.opts), pos = cfg.position || null;
   const product = (cfg.settings && cfg.settings.product) || "TXF"; let dirty = false;
   const send = async (msg, key) => { if (opt.dry) { out.sent.push(msg); return; } await discord(msg); out.sent.push(msg); if (key) { st[key[0]] = key[1]; dirty = true; } };
+  let q0 = null;
+  if (mstate !== "closed" && (o.move || (o.stop && pos && isFinite(pos.stop)))) { q0 = await alertQuote(product); out.quote = q0 ? { price: q0.price, time: q0.time, src: q0.src } : null; }
+  // 短時間劇烈漲跌（每分鐘）
+  if (mstate !== "closed" && o.move && q0) {
+    try { const mv = moveCheck(await kvGet("px"), q0, now, o, sessKey(T, mstate), mstate, T);
+      if (mv.msg) await send(mv.msg); if (mv.write && !opt.dry) await kvPut("px", mv.buf); out.move = { samples: mv.buf ? mv.buf.a.length : 0, sent: !!mv.msg }; }
+    catch (e) { out.moveNote = "急漲急跌檢查失敗：" + e.message; }
+  }
   if (mstate !== "closed" && o.stop && pos && isFinite(pos.stop)) {
-    const q = await alertQuote(product); out.quote = q ? { price: q.price, time: q.time, src: q.src } : null;
+    const q = q0;
     const age = q ? (now - qTime(q)) / 60e3 : null;
     if (!q || age > 15) out.note = q ? "報價超過 15 分鐘沒更新（休市或中斷），本次不檢查" : "報價抓不到，本次不檢查";
     else if (o.stop && pos && isFinite(pos.stop)) {
@@ -564,14 +612,19 @@ async function runAlerts(opt = {}) {
     }
   }
   // 盤中買進／賣出訊號：日盤、夜盤每 15 分鐘檢查一次；連續兩次成立才通知（避免評分來回晃動造成反覆通知）
-  if (o.signal && mstate !== "closed" && (opt.forceSig || !st.sigAt || now - st.sigAt >= 14 * 60e3)) {
+  if ((o.signal || o.scoreEvt) && mstate !== "closed" && (opt.forceSig || !st.sigAt || now - st.sigAt >= 14 * 60e3)) {
     st.sigAt = now; dirty = true;
     const sg = (await kvGet("sig")) || { mode: "flat", pend: 0 };
     try {
       const L = await liveSignalCheck(cfg, now, opt);
       if (L.skip) out.sigNote = L.skip;
       else {
-        const ev = sigEval(sg, L.sc, L.s, L.sc.prevCloseScore), sessName = L.sess === "night" ? "夜盤" : "日盤";
+        const sessName = L.sess === "night" ? "夜盤" : "日盤", key = sessKey(T, mstate);
+        // 盤中評分變化（僅供參考）
+        if (o.scoreEvt) { const evs = scoreEvents(sg, L.sc, L.s, key);
+          if (evs.length) await send(`📊 **盤中評分變化**｜${sessName} ${T.hm}${L.verified ? "" : "（報價未核對）"}\n${evs.map(x => "・" + x).join("\n")}\n現價 ${L.q.price}｜盤中評分 ${r1(L.sc.score)}｜最近收盤評分 ${L.sc.closeScore == null ? "—" : r1(L.sc.closeScore)}\n盤中評分僅供參考，收盤後才確認`); }
+        sg.lastScore = L.sc.score; sg.lastKey = key;
+        const ev = o.signal ? sigEval(sg, L.sc, L.s, L.sc.prevCloseScore) : { cond: false };
         out.sig = { mode: sg.mode, score: L.sc.score, cond: ev.cond };
         if (ev.reached) sg.reached = true;
         if (ev.cond) {
@@ -697,23 +750,23 @@ async function alertApi(url, req) {
     const d = b.data || {}, out = { rev: (cur.rev | 0) + 1, updatedAt: new Date().toISOString(), device: String(b.device || "").slice(0, 60), data: { ...(cur.data || {}) } };   // 沒傳的項目保留雲端原值
     if (d.settings) { const m = Engine.migrate(d.settings), e = Engine.validate(m); if (e.length) return json({ error: "設定不合法：" + e.join("；") }, 400); out.data.settings = d.settings; }
     if (d.positions) { if (!d.positions || !Array.isArray(d.positions.positions)) return json({ error: "持倉資料格式不正確" }, 400); out.data.positions = d.positions; }
-    if (d.alertOpts) out.data.alertOpts = { stop: !!d.alertOpts.stop, summary: !!d.alertOpts.summary, signal: d.alertOpts.signal !== false };
+    if (d.alertOpts) out.data.alertOpts = normOpts(d.alertOpts);
     const txt = JSON.stringify(out); if (txt.length > 2e6) return json({ error: "資料太大（超過 2MB）" }, 413);
     await ENV.ALERTS.put("sync", txt);
     return json({ ok: true, rev: out.rev, updatedAt: out.updatedAt });
   }
   if (url.pathname === "/api/alerts/status") {
     const cfg = (await kvGet("cfg")) || null, st = (await kvGet("state")) || null;
-    return json({ webhook: !!ENV.DISCORD_WEBHOOK, kv: !!ENV.ALERTS, position: cfg && cfg.position || null, opts: { ...ALERT_DEF, ...((cfg && cfg.opts) || {}) }, syncedAt: cfg && cfg.syncedAt || null, state: st });
+    return json({ webhook: !!ENV.DISCORD_WEBHOOK, kv: !!ENV.ALERTS, position: cfg && cfg.position || null, opts: normOpts(cfg && cfg.opts), syncedAt: cfg && cfg.syncedAt || null, state: st });
   }
   if (req.method !== "POST") return json({ error: "請用 POST" }, 405);
   if (url.pathname === "/api/alerts/config") {
     if (!ENV.ALERTS) return json({ error: "尚未綁定 KV（變數名稱 ALERTS）" }, 503);
     let b; try { b = await req.json(); } catch (e) { return json({ error: "body 必須是 JSON" }, 400); }
     const p = b.position, pos = p && (p.side === "long" || p.side === "short") && isFinite(p.avg) ? { side: p.side, avg: +p.avg, lots: p.lots | 0, date: p.date || null, stop: isFinite(p.stop) ? +p.stop : null, since: p.since || null, entryRule: p.entryRule || null, entryScore: isFinite(p.entryScore) ? +p.entryScore : null, contract: /^\d{6}$/.test(String(p.contract || "")) ? String(p.contract) : null } : null;
-    const opts = { ...ALERT_DEF, ...(b.opts || {}) }, settings = b.settings && typeof b.settings === "object" ? b.settings : null;
+    const opts = normOpts(b.opts), settings = b.settings && typeof b.settings === "object" ? b.settings : null;
     if (settings && Engine.validate(Engine.migrate(settings)).length) return json({ error: "設定不合法" }, 400);
-    await kvPut("cfg", { position: pos, opts: { stop: !!opts.stop, summary: !!opts.summary, signal: !!opts.signal }, settings, syncedAt: new Date().toISOString() });
+    await kvPut("cfg", { position: pos, opts, settings, syncedAt: new Date().toISOString() });
     return json({ ok: true, position: pos });
   }
   if (url.pathname === "/api/alerts/test") { try { await discord("✅ 交易評價：測試訊息，推播設定成功。"); return json({ ok: true }); } catch (e) { return json({ error: e.message }, 502); } }
